@@ -8,6 +8,25 @@
   "required": ["assessment_date", "accounts", "transactions"],
   "properties": {
     "assessment_date": { "type": "string", "format": "date" },
+    "applicant": {
+      "type": "object",
+      "description": "Applicant details only when present in supplied binder material; never inferred from Akahu account holder labels.",
+      "additionalProperties": { "type": "string" }
+    },
+    "document_index": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "akahu_classifications": {
+      "type": "array",
+      "description": "Per-transaction classifications confidently mapped from Akahu Apply; merged with Agent review classifications before calculation.",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "akahu_audit": {
+      "type": "object",
+      "description": "Akahu report identifiers, counts, mapping version, and normalization gaps.",
+      "additionalProperties": true
+    },
     "accounts": {
       "type": "array",
       "items": { "$ref": "#/$defs/account" }
@@ -81,7 +100,13 @@
         "balance": { "type": ["number", "null"] },
         "raw_amount_text": { "type": "string" },
         "raw_anchor": { "type": "string" },
-        "source_file": { "type": "string" }
+        "source_file": { "type": "string" },
+        "akahu_action": { "type": "string" },
+        "akahu_type": { "type": "string" },
+        "akahu_nzfcc": { "type": "string" },
+        "akahu_spending_category": { "type": "string" },
+        "akahu_income_category": { "type": "string" },
+        "akahu_merchant_id": { "type": ["string", "null"] }
       }
     }
   }

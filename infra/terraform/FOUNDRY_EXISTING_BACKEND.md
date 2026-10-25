@@ -4,7 +4,7 @@
 
 This guide explains how to deploy ONLY AI Foundry resources (Hub, Project, Key Vault, Azure OpenAI) into an existing resource group that already has a running Function App and backend infrastructure.
 
-**Use Case**: You have an existing deployment with Function App, Storage, Document Intelligence, etc., and want to add AI Foundry capabilities WITHOUT recreating or touching the existing resources.
+**Use Case**: You have an existing deployment with Function App, Storage, and related backend resources, and want to add AI Foundry capabilities WITHOUT recreating or touching the existing resources.
 
 ## Quick Start
 
@@ -34,7 +34,6 @@ use_existing_backend               = true
 existing_function_app_name         = "your-func-app-name"
 existing_storage_account_name      = "yourstorageaccountname"
 existing_app_insights_name         = "your-app-insights-name"
-existing_document_intelligence_name = "your-di-name"  # optional
 
 # Create Foundry resources
 create_ai_foundry_resources = true
@@ -82,7 +81,6 @@ Or use the automated validation script:
 **Resources that will NOT be touched:**
 - Existing Storage Account
 - Existing Storage Containers
-- Existing Document Intelligence
 - Existing App Service Plan
 - Existing Function App
 - Existing Application Insights
@@ -106,7 +104,6 @@ Or use the automated validation script:
 
 | Variable | Type | Description |
 |----------|------|-------------|
-| `existing_document_intelligence_name` | string | Name of existing DI account (for reference in outputs) |
 | `existing_app_service_plan_name` | string | Name of existing App Service Plan (for reference) |
 
 ### Naming Strategy
@@ -252,7 +249,6 @@ After running `terraform plan`, verify:
 | kiwidemo-func-b923ue | Function App | b923ue |
 | kiwidemosab923ue | Storage Account | b923ue |
 | kiwidemo-ai-b923ue | App Insights | b923ue |
-| kiwidemo-di-b923ue | Document Intelligence | b923ue |
 | kiwidemo-asp-b923ue | App Service Plan | b923ue |
 
 ### Configuration
@@ -268,7 +264,6 @@ use_existing_backend               = true
 existing_function_app_name         = "kiwidemo-func-b923ue"
 existing_storage_account_name      = "kiwidemosab923ue"
 existing_app_insights_name         = "kiwidemo-ai-b923ue"
-existing_document_intelligence_name = "kiwidemo-di-b923ue"
 create_ai_foundry_resources        = true
 foundry_model_name                 = "gpt-4o"
 foundry_model_version              = "2024-05-13"

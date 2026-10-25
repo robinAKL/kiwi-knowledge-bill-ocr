@@ -8,9 +8,11 @@
 # Project Configuration
 # ===========================
 
-# subscription_id = ""  # Optional: Azure subscription ID (deploy.ps1 auto-exports ARM_SUBSCRIPTION_ID)
+# subscription_id = ""  # Required for a direct `terraform plan/apply` (azurerm 4.x does not
+#                       # read the Azure CLI's active subscription). deploy.ps1 exports
+#                       # ARM_SUBSCRIPTION_ID instead, which satisfies the provider too.
 project_name   = "kiwi-ocr"
-unique_suffix  = ""  # Leave empty to generate random suffix, or provide 4-8 char string
+unique_suffix  = ""  # Keep empty; deploy.ps1 preserves a stack suffix and rotates it after deletion
 environment    = "dev"
 location       = "australiaeast"  # australiaeast, eastus2, westeurope, etc.
 
@@ -35,19 +37,10 @@ storage_containers       = ["vikas-samples"]  # Input container(s) for EXTRACT_A
 # reports_container_override = "custom-reports"  # Default: vikas-reports
 
 # ===========================
-# Document Intelligence
-# ===========================
-
-document_intelligence_sku = "S0"  # F0 (free tier) or S0 (standard)
-
-# ===========================
 # App Service Plan & Function App
 # ===========================
 
 app_service_plan_sku = "B1"  # B1, B2, B3, S1-S3, P1v2-P3v3 (Linux plans)
-
-# Use managed identity for Document Intelligence access (recommended for production)
-use_managed_identity = false  # Set to true to use managed identity instead of API keys
 
 # ===========================
 # Azure AI Foundry (Preview)

@@ -68,15 +68,15 @@ ops = {
     for op in path.values()
     if isinstance(op, dict) and "operationId" in op
 }
-for name in ("extract_and_normalize", "compute_summary", "render_report"):
+for name in ("assess_with_akahu", "compute_summary", "render_report"):
     check(f"{name} is declared", name in ops, ", ".join(sorted(ops)))
 
 print("\n== the id-based contract the prompt depends on is advertised ==")
-ex = spec["paths"]["/extract_and_normalize"]["post"]["responses"]["200"]
+ex = spec["paths"]["/assess_with_akahu"]["post"]["responses"]["200"]
 ex_props = ex["content"]["application/json"]["schema"].get("properties", {})
-check("extract advertises batch_id", "batch_id" in ex_props, ", ".join(sorted(ex_props)))
-check("extract advertises classification_worklist", "classification_worklist" in ex_props)
-check("extract advertises transaction_count", "transaction_count" in ex_props)
+check("Akahu assessment advertises batch_id", "batch_id" in ex_props, ", ".join(sorted(ex_props)))
+check("Akahu assessment advertises classification_worklist", "classification_worklist" in ex_props)
+check("Akahu assessment advertises transaction_count", "transaction_count" in ex_props)
 
 cs_props = (
     spec["paths"]["/compute_summary"]["post"]["requestBody"]["content"]["application/json"]

@@ -506,7 +506,8 @@ def merchant_join_key(raw: Any) -> str:
 
 
 def _index_classifications(
-    batch: dict[str, Any], txns: list[dict[str, Any]] | None = None
+    batch: dict[str, Any], txns: list[dict[str, Any]] | None = None,
+    protected_ids: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Map each transaction to its classification.
 
@@ -526,8 +527,10 @@ def _index_classifications(
     row: the specific instruction beats the general.
     """
     out: dict[str, dict[str, Any]] = {}
+    protected_ids = protected_ids or set()
 
     by_merchant: dict[str, list[str]] = defaultdict(list)
+    txn_by_id = {txn.get("transaction_id"): txn for txn in txns or []}
     for txn in txns or []:
         for key in {
             str(txn.get("merchant_normalized") or "").upper().strip(),
@@ -543,7 +546,11 @@ def _index_classifications(
         if raw and not row.get("transaction_id"):
             for key in {raw.upper(), merchant_join_key(raw)}:
                 for txn_id in by_merchant.get(key, ()):
-                    out[txn_id] = row
+                    requested_direction = row.get("direction")
+                    if requested_direction and txn_by_id.get(txn_id, {}).get("direction") != requested_direction:
+                        continue
+                    if txn_id not in protected_ids:
+                        out[txn_id] = row
     for row in rows:
         if row.get("transaction_id"):
             out[row["transaction_id"]] = row
@@ -1099,7 +1106,19 @@ def unclassified_merchants(joined: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) -> dict[str, Any]:
     txns = canonical.get("transactions") or []
-    by_id = _index_classifications(classifications, txns)
+    # Akahu's saved per-transaction decisions are the default. Agent merchant
+    # decisions fill unresolved rows, while an explicit transaction_id from
+    # the Agent remains a deliberate row-level correction.
+    akahu_rows = canonical.get("akahu_classifications") or []
+    if akahu_rows:
+        tagged_akahu = [dict(row, _classification_source="akahu") for row in akahu_rows]
+        akahu_by_id = _index_classifications({"classifications": tagged_akahu}, txns)
+        model_by_id = _index_classifications(
+            classifications, txns, protected_ids=set(akahu_by_id)
+        )
+        by_id = {**akahu_by_id, **model_by_id}
+    else:
+        by_id = _index_classifications(classifications, txns)
     accounts = canonical.get("accounts") or []
     assessment_date = canonical.get("assessment_date") or classifications.get("assessment_date")
     memory = (
@@ -1111,7 +1130,7 @@ def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) 
     joined = []
     for txn in txns:
         cls = by_id.get(txn["transaction_id"])
-        source = "model" if isinstance(cls, dict) and cls else None
+        source = str(cls.get("_classification_source") or "model") if isinstance(cls, dict) and cls else None
         if source is None:
             cls = memory_classification(txn, memory)
             source = "memory" if cls else None
@@ -1196,7 +1215,7 @@ def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) 
                 "reason": reason,
                 "classified": classified,
                 "classification_source": source,
-                "confidence": cls.get("confidence") if source == "model" else None,
+                "confidence": cls.get("confidence") if source in {"model", "akahu"} else None,
                 "utility_type": cls.get("utility_type"),
                 "insurance_type": cls.get("insurance_type"),
                 "income_type": cls.get("income_type"),

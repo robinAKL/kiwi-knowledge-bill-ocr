@@ -331,7 +331,7 @@ def build_workbook(summary: dict[str, Any], applicant: dict[str, Any] | None = N
 
     ws = wb.create_sheet("_README")
     ws.append(["Block", "Source"])
-    ws.append(["Applicant / accounts / document index / conduct", "extract_and_normalize + compute_summary"])
+    ws.append(["Applicant / accounts / document index / conduct", "Akahu Apply + compute_summary"])
     ws.append(["Part 1-5 figures", "compute_summary"])
     ws.append(["Classification", "model; no arithmetic"])
     ws.append(["MODEL DRAFT", "A human underwriter signs this off"])

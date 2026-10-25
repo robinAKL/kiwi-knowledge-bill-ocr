@@ -6,7 +6,6 @@ One-click Azure infrastructure deployment for the kiwi-knowledge-bill-ocr servic
 
 - **Resource Group** (or attaches to existing)
 - **Storage Account** with configurable input containers (e.g., `vikas-samples`)
-- **Document Intelligence** (FormRecognizer) for OCR
 - **Application Insights** for monitoring
 - **Linux App Service Plan** (Python 3.11 compatible)
 - **Function App** (Python 3.11) with auto-wired settings
@@ -51,68 +50,29 @@ cp terraform.tfvars.example terraform.tfvars
 Key variables to customize:
 
 - `project_name` - Base name for resources (default: `kiwi-ocr`)
-- `unique_suffix` - 4-8 char suffix for global uniqueness (auto-generated if empty)
+- `unique_suffix` - Leave empty when using `deploy.ps1`; the script keeps the current stack suffix and chooses a different one after destroy or resource-group deletion.
 - `location` - Azure region (default: `australiaeast`)
 - `environment` - `dev`, `staging`, or `prod`
 - `app_service_plan_sku` - Function App plan size (default: `B1`)
 
-### 2. Initialize Terraform
+### 2. Deploy with the complete wrapper
 
-```bash
-terraform init -backend=false
+**Use the wrapper for plan/apply so the Function code and OpenAPI file stay aligned with the infrastructure.** From `infra/terraform` in PowerShell:
+
+```powershell
+az login
+.\deploy.ps1 -Action init
+.\deploy.ps1 -Action validate
+.\deploy.ps1 -Action plan
+# Review the plan, then:
+.\deploy.ps1 -Action apply
 ```
 
-**Note:** Remote state backend is disabled by default for initial testing. See [Remote State Configuration](#remote-state-configuration) before production use.
+`apply` creates or updates Azure resources, publishes `function_app/` using the Python remote build, generates the suffix-specific OpenAPI file, verifies the expected HTTP routes, and prints outputs. It requires Azure Functions Core Tools. `unique_suffix` should remain empty; the wrapper preserves the active suffix and creates a different one after its `destroy` action or a portal-side resource-group deletion. The local suffix marker is stored under `.terraform/`, which is ignored by Git.
 
-### 3. Validate Configuration
+The remote state backend is disabled by default. See [Remote State Configuration](#remote-state-configuration) before shared or production use.
 
-```bash
-terraform validate
-terraform fmt -check
-```
-
-### 4. Plan Deployment
-
-```bash
-terraform plan -out=tfplan
-```
-
-Review the plan carefully. This is a **DRY RUN** - no resources are created yet.
-
-### 5. Apply Infrastructure (DO NOT RUN AGAINST PRODUCTION)
-
-```bash
-terraform apply tfplan
-```
-
-**HARD CONSTRAINT:** Do NOT run `terraform apply` against any real Azure subscription, especially existing Kiwi/Subport resources.
-
-### 6. Deploy Function Code
-
-After Terraform completes:
-
-```bash
-# Get Function App name from Terraform output
-FUNC_APP_NAME=$(terraform output -raw function_app_name)
-
-# Deploy from function_app directory
-cd ../../function_app
-func azure functionapp publish $FUNC_APP_NAME
-```
-
-### 7. Update OpenAPI Spec
-
-```bash
-# Get API base URL
-API_BASE_URL=$(terraform output -raw function_api_base_url)
-
-# Update foundry/openapi-servicing.json
-# Set: servers[0].url = "$API_BASE_URL"
-```
-
-See [../foundry/openapi-servicing.json](../../foundry/openapi-servicing.json)
-
-### 8. Configure AI Foundry Agent
+### 3. Configure AI Foundry Agent
 
 **Manual step** (cannot be automated):
 
@@ -120,7 +80,7 @@ See [../foundry/openapi-servicing.json](../../foundry/openapi-servicing.json)
 2. Create or open your Foundry project
 3. Create an agent
 4. Add OpenAPI tool:
-   - Upload `foundry/openapi-servicing.json` with the updated server URL
+   - Upload the generated `foundry/openapi-servicing-<suffix>.json` file created by `deploy.ps1 -Action apply`
    - Create PROJECT CONNECTION with Function key as `x-functions-key`
    - Select the connection for the tool (do not paste key into tool)
 5. Paste agent instructions from `foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt`
@@ -134,31 +94,31 @@ For Windows users, a PowerShell wrapper is provided:
 ```powershell
 .\deploy.ps1 -Action plan
 .\deploy.ps1 -Action apply
-.\deploy.ps1 -Action deploy-functions
-.\deploy.ps1 -Action generate-openapi
 .\deploy.ps1 -Action destroy
 ```
+
+`-Action apply` is the complete deployment step: it applies infrastructure, publishes the Python Function App, generates the environment-specific OpenAPI spec, checks that all expected routes are indexed, and prints outputs. It requires Azure Functions Core Tools. The Foundry agent and OpenAPI connection are configured once in the Foundry portal.
 
 See [deploy.ps1](./deploy.ps1) for details.
 
 ## Function App Settings
 
-### Platform/Deployment-Managed (5 settings, auto-wired by Terraform)
+### Platform/Deployment-Managed (6 settings, auto-wired by Terraform)
 
 1. `APPLICATIONINSIGHTS_CONNECTION_STRING` - Application Insights telemetry
 2. `AzureWebJobsStorage` - Functions runtime storage
 3. `AzureWebJobsFeatureFlags` - Worker indexing flag (required for Python v2 programming model with `@app.route` decorators; without this, all HTTP routes return 404)
 4. `FUNCTIONS_WORKER_RUNTIME` - Python runtime
-5. `WEBSITE_RUN_FROM_PACKAGE` - Code deployment mode
+5. `SCM_DO_BUILD_DURING_DEPLOYMENT` and `ENABLE_ORYX_BUILD` - Build Python dependencies remotely during Function App publishing
 
-### Operator-Provided (4 settings, wire from Azure resources)
+### Operator-Provided (3 settings)
 
-These are set by Terraform based on the resources it creates:
+Storage access is wired by Terraform. Add the Akahu credential as a protected
+Function App setting or Key Vault reference:
 
-6. `DOCUMENTINTELLIGENCE_ENDPOINT` - Document Intelligence service endpoint (NO underscore in name)
-7. `DOCUMENTINTELLIGENCE_KEY` - API key (or empty string if using managed identity)
-8. `STATEMENTS_STORAGE_CONNECTION_STRING` - Storage account connection for statements/batches/reports
-9. `EXTRACT_ALLOWED_BINDERS` - Comma-separated container names for input (e.g., "vikas-samples")
+6. `STATEMENTS_STORAGE_CONNECTION_STRING` - Storage account connection for statements/batches/reports
+7. `EXTRACT_ALLOWED_BINDERS` - Comma-separated container names for input (e.g., "vikas-samples")
+8. `AKAHU_APPLY_API_KEY` - Replace the `REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY` placeholder in Azure Portal before processing a case. Keep the real value out of Terraform variables and source control.
 
 ### Optional Overrides (2 settings, with defaults)
 
@@ -169,15 +129,7 @@ These are set by Terraform based on the resources it creates:
 
 12. `EXTRACT_URL_ALLOWED_HOSTS` - SSRF protection (default: `.blob.core.windows.net`)
 
-**Note:** The code reads these exact names from `function_app/extract_normalize.py`. Do not rename them without updating the Python code.
-
-## Managed Identity (Recommended for Production)
-
-Set `use_managed_identity = true` in `terraform.tfvars` to:
-
-- Grant Function App system-assigned managed identity
-- Assign "Cognitive Services User" role to Document Intelligence
-- Remove API key from app settings
+**Note:** The code reads these exact names from `function_app/akahu_apply.py` and the Blob helpers. Do not rename them without updating the Python code.
 
 ## AI Foundry Resources (Preview)
 
@@ -330,32 +282,19 @@ foundry_model_capacity   = 10                    # TPM in thousands
 
 **Region availability:** Not all regions support AI Foundry. Use `australiaeast`, `eastus2`, or `westeurope`.
 
-#### 2. Apply Terraform
+#### 2. Apply the full deployment
 
-```bash
-terraform init -backend=false
-terraform validate
-terraform plan -out=tfplan
-terraform apply tfplan
+```powershell
+.\deploy.ps1 -Action init
+.\deploy.ps1 -Action validate
+.\deploy.ps1 -Action plan
+# Review the plan, then:
+.\deploy.ps1 -Action apply
 ```
 
-This creates the infrastructure but **does NOT create the agent or attach tools**.
+This applies the infrastructure, publishes Function code, generates the environment-specific OpenAPI spec, and checks route indexing. It does **not** create the Foundry agent or attach its OpenAPI tool.
 
-#### 3. Configure Function App
-
-Deploy the Function App code and get its API key:
-
-```bash
-# Deploy code
-FUNC_APP_NAME=$(terraform output -raw function_app_name)
-cd ../../function_app
-func azure functionapp publish $FUNC_APP_NAME
-
-# Get API key for OpenAPI authentication
-func azure functionapp list-functions $FUNC_APP_NAME --show-keys
-```
-
-#### 4. Run Post-Configuration Helper (Optional)
+#### 3. Run Post-Configuration Helper (Optional)
 
 The `configure-foundry.ps1` script automates what it can and provides a checklist for portal steps:
 
@@ -389,7 +328,7 @@ In your project, check that these are connected:
 **c) Attach OpenAPI Tool**
 
 1. In agent settings, go to **Tools** → **Add tool** → **OpenAPI**
-2. Upload: `foundry/openapi-servicing-<suffix>.json` (generated by configure-foundry.ps1)
+2. Upload: `foundry/openapi-servicing-<suffix>.json` (generated automatically by `deploy.ps1 -Action apply`)
 3. Create **PROJECT CONNECTION**:
    - Name: `kiwi-ocr-function-key`
    - Type: API Key
@@ -407,7 +346,7 @@ In your project, check that these are connected:
 
 1. Use the **Test** button in the agent interface
 2. Try: "Extract and analyze a sample statement from vikas-samples"
-3. Verify the agent can call the `extract_and_normalize` tool
+3. Verify the agent can call the `assess_with_akahu` tool
 
 ### Troubleshooting
 
@@ -420,7 +359,7 @@ AI Foundry is in preview and not available in all regions. Change `location` in 
 
 **Error: Key Vault name already exists**
 
-Key Vault names are globally unique. Change `unique_suffix` in `terraform.tfvars` or leave empty to generate a new random suffix.
+Key Vault names are globally unique. Keep `unique_suffix` empty and run `deploy.ps1 -Action plan` again after the previous resource group has been deleted; the wrapper rotates the suffix while preserving it for normal applies.
 
 **Agent cannot call Function App**
 
@@ -515,7 +454,6 @@ Key outputs:
 
 - `function_api_base_url` - Use in OpenAPI spec
 - `storage_containers` - Container names
-- `document_intelligence_endpoint` - DI endpoint
 - `next_steps` - Human-readable deployment summary
 - `openapi_spec_path` - Where to update the Function URL
 - `agent_instructions_path` - Foundry agent instructions file
@@ -524,15 +462,11 @@ Key outputs:
 
 **WARNING:** This destroys all resources. Data in storage will be DELETED.
 
-```bash
-terraform destroy
-```
-
-Or via PowerShell:
-
 ```powershell
 .\deploy.ps1 -Action destroy
 ```
+
+Use the wrapper destroy action so Terraform receives the current stack suffix. The next plan/apply then creates the stack with a new suffix.
 
 ## Validation Commands (No Real Deployment)
 
@@ -571,13 +505,13 @@ These commands are safe to run and are included in the CI/test workflow.
 Consider adding (not included in this template):
 
 - Virtual Network integration for Function App
-- Private endpoints for Storage and Document Intelligence
+- Private endpoints for Storage
 - Network Security Groups
 - Azure Firewall rules
 
 ### Identity and Access
 
-- Use managed identity (`use_managed_identity = true`) instead of API keys
+- Use managed identity for Azure resources where supported
 - Apply least-privilege RBAC roles
 - Enable Azure AD authentication for Function App (add `auth_settings` block)
 
@@ -590,7 +524,6 @@ Approximate monthly costs (australiaeast, as of 2024):
 | App Service Plan | B1 | ~$18 |
 | Function App | Included in plan | $0 |
 | Storage Account | Standard LRS | ~$0.50-5 (usage-based) |
-| Document Intelligence | S0 | $1.50/1000 pages |
 | Application Insights | Basic | ~$2.88 (first 5GB free) |
 | AI Foundry | Variable | Model-dependent |
 
@@ -606,21 +539,16 @@ Use [Azure Pricing Calculator](https://azure.microsoft.com/pricing/calculator/) 
 - Verify subscription access: `az account list`
 - Check Terraform version: `terraform --version`
 
-### `terraform apply` fails: "resource name already exists"
+### A resource name is already taken
 
-- Change `unique_suffix` in `terraform.tfvars`
-- Or set `unique_suffix = ""` to generate a new random suffix
+- Keep `unique_suffix` empty and run `deploy.ps1 -Action plan` again. The wrapper selects and saves a new suffix when the previous resource group no longer exists.
+- If the resource group still exists, inspect the plan before applying; the wrapper intentionally keeps that stack's current names.
 
 ### Function deployment fails
 
 - Ensure Functions Core Tools are installed: `func --version`
 - Check Function App is running: `az functionapp show -n $FUNC_APP_NAME -g $RG_NAME`
 - View logs: `func azure functionapp logstream $FUNC_APP_NAME`
-
-### Document Intelligence "quota exceeded"
-
-- Free tier (F0) has strict limits (1 req/sec, 1000/month)
-- Upgrade to S0 in `terraform.tfvars`: `document_intelligence_sku = "S0"`
 
 ### AI Foundry resources fail to create
 
@@ -661,5 +589,4 @@ For issues:
 - [How to Hang Tools](../../foundry/HOW_TO_HANG_TOOLS.md) - Foundry agent setup
 - [Project README](../../README.md) - Project overview
 - [Azure Functions docs](https://learn.microsoft.com/azure/azure-functions/)
-- [Document Intelligence docs](https://learn.microsoft.com/azure/ai-services/document-intelligence/)
 - [Azure AI Foundry docs](https://learn.microsoft.com/azure/ai-studio/)

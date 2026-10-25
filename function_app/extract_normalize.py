@@ -1,13 +1,8 @@
-"""Extract + normalize NZ bank / credit-card statements into canonical rows.
+"""Legacy statement normalization and shared batch/Blob helpers.
 
-Two layers, deliberately separated:
-
-  analyze_layout()  - the only function that talks to Azure Document
-                      Intelligence. Needs credentials. Not unit-tested.
-  normalize()       - pure. Takes the neutral `Layout` dict produced by the
-                      adapter and returns a batch validating against
-                      schemas/canonical-transaction.schema.json. Fully testable
-                      offline; see pipeline/test_extract_normalize.py.
+The live HTTP assessment flow uses Akahu Apply. The functions below that
+normalize neutral layout fixtures remain for offline regression tests; the
+old direct-PDF/Document Intelligence adapter and endpoint are retired.
 
 Rules implemented here come from pipeline/extract-normalize.md. The important
 ones, because each has already shipped as a bug at least once:
@@ -41,7 +36,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
 # --------------------------------------------------------------------------
-# Neutral layout shape (what the DI adapter produces and normalize() consumes)
+# Neutral layout shape (used by offline normalization fixtures)
 #
 #   {
 #     "source_file": "ANZ-....pdf",
@@ -1100,106 +1095,16 @@ def _direction_from_amount(
 
 
 # --------------------------------------------------------------------------
-# Azure Document Intelligence adapter (the only part needing credentials)
+# Legacy direct-PDF extraction is retired. Akahu Apply is the live extractor.
 # --------------------------------------------------------------------------
 
-
-def _client():
-    endpoint = os.environ.get("DOCUMENTINTELLIGENCE_ENDPOINT")
-    key = os.environ.get("DOCUMENTINTELLIGENCE_KEY")
-    if not endpoint or not key:
-        raise ExtractionError(
-            "DOCUMENTINTELLIGENCE_ENDPOINT / DOCUMENTINTELLIGENCE_KEY are not set on "
-            "this Function App. Extraction cannot run; no rows are returned."
-        )
-    from azure.ai.documentintelligence import DocumentIntelligenceClient
-    from azure.core.credentials import AzureKeyCredential
-
-    return DocumentIntelligenceClient(endpoint=endpoint, credential=AzureKeyCredential(key))
-
-
-def pdf_page_count(content: bytes) -> int | None:
-    """Page count straight from the PDF bytes, with no extra dependency.
-
-    Used only to compare against how many pages the extractor actually
-    analyzed. A tier or size limit that quietly truncates a binder is the one
-    failure the downstream QC gates cannot see: every row that survives is
-    correct, so all the reconciliations pass while half a month of spending is
-    simply absent.
-    """
-    if not content.startswith(b"%PDF"):
-        return None
-    m = re.search(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", content)
-    if m:
-        try:
-            return int(m.group(1))
-        except ValueError:
-            pass
-    hits = len(re.findall(rb"/Type\s*/Page[^s]", content))
-    return hits or None
-
-
-def di_result_to_layout(result: Any, source_file: str) -> dict[str, Any]:
-    """Adapt a prebuilt-layout result into the neutral layout dict."""
-    lines: list[str] = []
-    for page in getattr(result, "pages", None) or []:
-        for line in getattr(page, "lines", None) or []:
-            content = getattr(line, "content", None)
-            if content:
-                lines.append(content)
-
-    tables: list[dict[str, Any]] = []
-    for table in getattr(result, "tables", None) or []:
-        row_count = getattr(table, "row_count", 0) or 0
-        col_count = getattr(table, "column_count", 0) or 0
-        grid = [["" for _ in range(col_count)] for _ in range(row_count)]
-        page_number = 1
-        for cellv in getattr(table, "cells", None) or []:
-            r = getattr(cellv, "row_index", 0) or 0
-            c = getattr(cellv, "column_index", 0) or 0
-            if r < row_count and c < col_count:
-                grid[r][c] = getattr(cellv, "content", "") or ""
-            regions = getattr(cellv, "bounding_regions", None) or []
-            if regions:
-                page_number = getattr(regions[0], "page_number", page_number) or page_number
-        tables.append({"page_number": page_number, "rows": grid})
-
-    pages = getattr(result, "pages", None) or []
-    return {
-        "source_file": source_file,
-        "lines": lines,
-        "tables": tables,
-        "analyzed_page_count": len(pages),
-    }
-
-
-def check_page_coverage(layout: dict[str, Any], content: bytes) -> None:
-    """Fail loudly if the extractor read fewer pages than the file contains.
-
-    A service tier that caps pages per document truncates silently: the rows it
-    did return are all correct, so every reconciliation downstream agrees with
-    itself. Only a page count catches it.
-    """
-    analyzed = layout.get("analyzed_page_count")
-    total = pdf_page_count(content)
-    if not analyzed or not total:
-        return
-    if analyzed < total:
-        raise ExtractionError(
-            f"{layout['source_file']}: extractor analyzed {analyzed} of {total} pages. "
-            "Transactions on the unread pages would be missing without any other "
-            "check noticing. Refusing to return a partial binder — check the "
-            "Document Intelligence pricing tier's per-document page limit."
-        )
-
-
 def analyze_layout(content: bytes, source_file: str) -> dict[str, Any]:
-    """Run prebuilt-layout over one file and return the neutral layout dict."""
-    client = _client()
-    poller = client.begin_analyze_document("prebuilt-layout", body=content)
-    layout = di_result_to_layout(poller.result(), source_file)
-    check_page_coverage(layout, content)
-    return layout
+    """Reject legacy direct-PDF extraction requests explicitly."""
+    del content
+    raise ExtractionError(
+        f"Legacy direct-PDF extraction is retired for {source_file!r}; "
+        "use the assess_with_akahu Function endpoint."
+    )
 
 
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
@@ -1693,7 +1598,9 @@ def _classification_key(row: dict[str, Any]) -> tuple[str, str]:
     txn_id = str(row.get("transaction_id") or "").strip()
     if txn_id:
         return ("txn", txn_id)
-    return ("merchant", str(row.get("merchant") or "").strip().upper())
+    merchant = str(row.get("merchant") or "").strip().upper()
+    direction = str(row.get("direction") or "").strip().lower()
+    return ("merchant", f"{merchant}\0{direction}" if direction else merchant)
 
 
 def merge_classifications(

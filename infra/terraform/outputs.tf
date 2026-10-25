@@ -1,3 +1,8 @@
+output "unique_suffix" {
+  description = "Suffix applied to every generated resource name (configure-foundry.ps1 reads this)"
+  value       = local.suffix
+}
+
 output "resource_group_name" {
   description = "Name of the resource group"
   value       = local.resource_group_name_final
@@ -40,17 +45,6 @@ output "storage_containers" {
 output "storage_connection_string" {
   description = "Storage account connection string"
   value       = local.storage_account_primary_conn_str
-  sensitive   = true
-}
-
-output "document_intelligence_endpoint" {
-  description = "Document Intelligence endpoint URL (null when using existing backend without DI reference)"
-  value       = local.create_backend_resources ? azurerm_cognitive_account.doc_intelligence[0].endpoint : (var.existing_document_intelligence_name != "" ? data.azurerm_cognitive_account.existing_doc_intelligence[0].endpoint : null)
-}
-
-output "document_intelligence_key" {
-  description = "Document Intelligence API key (null when using existing backend without DI reference)"
-  value       = local.create_backend_resources ? azurerm_cognitive_account.doc_intelligence[0].primary_access_key : (var.existing_document_intelligence_name != "" ? data.azurerm_cognitive_account.existing_doc_intelligence[0].primary_access_key : null)
   sensitive   = true
 }
 
@@ -123,13 +117,6 @@ output "deployment_summary" {
       account    = local.storage_account_name_final
       containers = local.containers
     }
-    document_intelligence = local.create_backend_resources ? {
-      name     = azurerm_cognitive_account.doc_intelligence[0].name
-      endpoint = azurerm_cognitive_account.doc_intelligence[0].endpoint
-      } : (var.existing_document_intelligence_name != "" ? {
-        name     = var.existing_document_intelligence_name
-        endpoint = data.azurerm_cognitive_account.existing_doc_intelligence[0].endpoint
-    } : null)
     ai_foundry = var.create_ai_foundry_resources ? {
       project_name     = local.classic_hub_enabled ? azapi_resource.ai_project[0].name : null
       portal_url       = "https://ai.azure.com"
@@ -145,26 +132,29 @@ output "next_steps" {
     ===========================
     DEPLOYMENT COMPLETE
     ===========================
-    
+
     Function App API Base URL: https://${local.function_app_default_hostname}/api
-    
+
+    Set AKAHU_APPLY_API_KEY in Azure Portal under Function App -> Settings -> Environment variables -> App settings.
+    New apps contain the placeholder REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY; replace it with the real Akahu Apply API key before running an assessment.
+
     NEXT STEPS:
-    
+
     ${!var.use_existing_backend ? "1. Deploy Function App code:\n       cd ../function_app\n       func azure functionapp publish ${local.function_app_name_final}\n    \n    2. Get Function App key (SECURE - DO NOT COMMIT):\n       Option A: Azure Functions Core Tools\n         func azure functionapp list-functions ${local.function_app_name_final} --show-keys\n       Option B: Azure CLI\n         az functionapp keys list --name ${local.function_app_name_final} --resource-group ${local.resource_group_name_final} --query functionKeys.default -o tsv\n       Option C: Store in Key Vault (recommended for production)\n         az keyvault secret set --vault-name <vault-name> --name function-key --value <key-from-above>\n       \n    3. Generate OpenAPI spec with correct Function URL:\n       Option A: PowerShell script (Windows)\n         cd infra/terraform\n         .\\deploy.ps1 -Action generate-openapi\n         # Creates foundry/openapi-servicing-<suffix>.json with correct server URL\n         # DO NOT COMMIT THIS FILE\n       Option B: Manual (cross-platform)\n         Run: pwsh infra/terraform/configure-foundry.ps1\n         Or edit foundry/openapi-servicing.json manually:\n           Set servers[0].url = \"https://${local.function_app_default_hostname}/api\"\n    " : "NOTE: Using EXISTING backend resources (use_existing_backend=true)\n    - Function App: ${local.function_app_name_final}\n    - Storage Account: ${local.storage_account_name_final}\n    - App Insights: ${var.existing_app_insights_name}\n    \n    1. Get Function App key (if not already retrieved):\n       az functionapp keys list --name ${local.function_app_name_final} --resource-group ${local.resource_group_name_final} --query functionKeys.default -o tsv\n    \n    2. OpenAPI spec should already point to: https://${local.function_app_default_hostname}/api\n    "}
     ${var.create_ai_foundry_resources ? "AI FOUNDRY CONFIGURATION (MANUAL STEPS REQUIRED):\n       \n       Terraform has created:\n       - AI Foundry Hub: ${try(azapi_resource.ai_hub[0].name, "n/a (classic hub disabled)")}\n       - AI Foundry Project: ${try(azapi_resource.ai_project[0].name, "n/a (classic project disabled)")}\n       - Key Vault: ${azurerm_key_vault.foundry[0].name}\n       ${var.foundry_model_name != "" ? "- Azure OpenAI: ${azurerm_cognitive_account.openai[0].name}\n       - Model Deployment: ${azurerm_cognitive_deployment.model[0].name} (${var.foundry_model_name})\n       \n       MANUAL PORTAL STEPS:\n       a) Go to Azure AI Portal: https://ai.azure.com\n       b) Open project: ${try(azapi_resource.ai_project[0].name, "n/a (classic project disabled)")}\n       c) In project, go to 'Connected resources' and add the OpenAI connection:\n          - Resource: ${azurerm_cognitive_account.openai[0].name}\n          - API key from: terraform output -raw ai_foundry_openai_key\n       d) Create a Foundry Agent in the project\n       e) Attach OpenAPI tool to the agent:\n          - Upload: foundry/openapi-servicing.json (with updated Function URL)\n          - Create PROJECT CONNECTION with Function key as 'x-functions-key'\n          - Get key: az functionapp keys list --name ${local.function_app_name_final} --resource-group ${local.resource_group_name_final} --query functionKeys.default -o tsv\n       f) Paste agent instructions from: foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt\n       \n       See: foundry/HOW_TO_HANG_TOOLS.md for detailed steps\n" : "- Classic Azure OpenAI account: skipped (foundry_model_name empty)\n       \n       MANUAL PORTAL STEPS:\n       a) Go to: https://ai.azure.com/nextgen\n       b) Open the AIServices project (terraform output aiservices_project_name)\n       c) Create a Foundry Agent\n       d) Attach OpenAPI tool:\n          - Upload: foundry/openapi-servicing.json (with updated Function URL)\n          - CREATE PROJECT CONNECTION with Function key as 'x-functions-key'\n       e) Paste agent instructions from: foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt\n"}" : "Configure AI Foundry (if not created via Terraform):\n       - Go to https://ai.azure.com/nextgen\n       - Create a new project (or use existing)\n       - Create a Foundry agent\n       - Add OpenAPI tool: foundry/openapi-servicing.json\n       - Set up PROJECT CONNECTION with Function key (x-functions-key)\n       - Paste agent instructions from: foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt"}
-    
-    
+
+
     ${var.create_foundry_aiservices ? "NEW MICROSOFT FOUNDRY (visible in Azure Foundry / ai.azure.com/nextgen):\n       - AIServices: ${try(azapi_resource.aiservices_account[0].name, "pending apply")}\n       - Project: ${try(azapi_resource.aiservices_project[0].name, "pending apply")}\n       - Model: gpt-4o\n" : ""}
     Storage Containers: ${join(", ", local.containers)}
-    ${local.create_backend_resources || var.existing_document_intelligence_name != "" ? "Document Intelligence Endpoint: ${local.create_backend_resources ? azurerm_cognitive_account.doc_intelligence[0].endpoint : data.azurerm_cognitive_account.existing_doc_intelligence[0].endpoint}" : ""}
+    PDF statements are processed by Akahu Apply.
     ${var.create_ai_foundry_resources ? "Key Vault: ${azurerm_key_vault.foundry[0].name}" : ""}
-    
+
     SECURITY NOTES:
     - Function keys are SENSITIVE - retrieve via Azure CLI or Key Vault, NEVER commit to Git
     - Function keys must NOT appear in terraform outputs, committed files, or OpenAPI specs
     - Generated openapi-servicing-<suffix>.json is environment-specific - DO NOT COMMIT
     - Storage connection strings marked sensitive in outputs
-    - Use 'terraform output -json' to access sensitive values (storage keys, Document Intelligence key)
+    - Treat Terraform state as sensitive because it contains infrastructure credentials.
     - Configure remote state backend before production use
     EOT
 }

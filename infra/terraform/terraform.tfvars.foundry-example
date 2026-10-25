@@ -2,7 +2,7 @@
 # Sample: Fresh Foundry Stack
 # ===========================
 # This configuration creates a complete AI Foundry stack from scratch
-# Includes: Function App + Document Intelligence + AI Foundry + Azure OpenAI + GPT-4o
+# Includes: Function App + AI Foundry + Azure OpenAI + GPT-4o
 
 # ===========================
 # Project Configuration
@@ -33,17 +33,10 @@ storage_containers       = ["vikas-samples"]
 # reports_container_override = "custom-reports"
 
 # ===========================
-# Document Intelligence
-# ===========================
-
-document_intelligence_sku = "S0"  # S0 recommended (F0 free tier has strict limits)
-
-# ===========================
 # App Service Plan & Function App
 # ===========================
 
 app_service_plan_sku = "B1"
-use_managed_identity = false  # Set true for production (no API keys)
 
 # ===========================
 # Azure AI Foundry (Enabled)
@@ -103,22 +96,16 @@ tags = {
 #    terraform validate
 #
 # 4. Plan (dry run):
-#    terraform plan -out=tfplan
+#    .\deploy.ps1 -Action plan
 #    Review the plan - it should create ~15-20 resources
 #
-# 5. Apply (creates real Azure resources - DO NOT use production subscription):
-#    terraform apply tfplan
+# 5. Apply (creates resources and deploys Function code/OpenAPI):
+#    .\deploy.ps1 -Action apply
 #
-# 6. Deploy Function App code:
-#    FUNC_APP_NAME=$(terraform output -raw function_app_name)
-#    cd ../../function_app
-#    func azure functionapp publish $FUNC_APP_NAME
+# 6. Configure Foundry (manual portal step):
+#    .\configure-foundry.ps1
 #
-# 7. Configure Foundry (semi-automated):
-#    cd ../infra/terraform
-#    ./configure-foundry.ps1
-#
-# 8. Complete manual portal steps (from configure-foundry.ps1 output):
+# 7. Complete manual portal steps (from configure-foundry.ps1 output):
 #    - Create agent
 #    - Attach OpenAPI tool
 #    - Paste agent instructions

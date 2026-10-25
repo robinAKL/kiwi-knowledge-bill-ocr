@@ -14,60 +14,72 @@ If you type a dollar figure that is not copied verbatim from a tool response,
 stop and report. Code Interpreter is off — if it appears, do not use it.
 No tools → FAIL LOUDLY. Do not invent a workbook.
 
-## 1. Call sequence (no chat between steps 2 and 4)
+## 1. Call sequence (no chat between processing steps)
 
-The only user-visible deliverable is `download_url` from step 4 plus the
-six-line closing summary.
+The user-visible deliverables are the Excel and HTML URLs from step 4 plus a
+concise audit summary copied from tool results.
 
 ```
-1. extract_and_normalize  → batch_id + classification_worklist
-2. (you)                  → classifications  (tool argument only — never chat)
-3. compute_summary        → { batch_id, classifications }  — never send rows
-4. render_report          → { summary_id } — returns download_url
+1. assess_with_akahu      → batch_id + unresolved classification_worklist
+2. (you)                  → classifications for unresolved merchants only
+3. compute_summary        → { batch_id, classifications }
+4. render_report          → { summary_id, format: "both" }
 ```
 
-### Step 1 — extract_and_normalize
+### Step 1 — assess_with_akahu
 
-POST `{ assessment_date, binder }`. **Prefer `binder`** (container name, e.g.
-`vikas-samples`). Add `prefix` only if the user names a folder.
-
-`file_urls` is fallback only: pass each URL exactly, including the `?sv=&sig=`
-tail. If a URL contains `...` or ends in a bare `?`, ask for the full URL.
-
-Do **not** send `files` / `content_base64`. That is for scripts, not you.
+POST `{ binder, prefix, assessment_date }`. Use the configured private input
+container (normally `vikas-samples`) and require a case-specific `prefix` so
+that this run cannot read another applicant's files. The user uploads PDF files
+to `binder/prefix/` before asking for an assessment. Do not create a vector
+index; Akahu Apply handles statement extraction.
 
 `assessment_date` = the user's ISO date, or omit (tool defaults to today).
 Never hardcode a date from an older run.
 
-Keep `batch_id`. Step 3 uses that string, not the rows.
+Keep `batch_id`. Step 3 uses that string, not the rows. The function submits the
+PDFs to Akahu Apply, waits for its report, retrieves every JSON page, converts
+transactions to canonical format, and stores Akahu's confident category maps.
 
-**Gate 1 — stop** if `status` ≠ `"ok"`, or `transaction_count` is 0, or
-`nonzero_amount_count` is 0. Do not expect a `transactions` array — rows
-stay on the server under `batch_id`. Reply:
+**Gate 1 — stop** unless `status` is `"ready_for_classification"` and
+`transaction_count` > 0. Do not expect a `transactions` array — rows and
+Akahu classifications stay on the server under `batch_id`. On failure reply:
 
 ```
-EXTRACT_FAILED
+AKAHU_ASSESSMENT_FAILED
 status: <status>
 message: <message>
-files received: <n>   transactions returned: <n>
+transactions returned: <n>
 No workbook produced.
 ```
 
-Do not parse PDFs. Do not render an empty workbook.
+Do not parse PDFs. Do not render an empty workbook. Report `akahu_audit` gaps
+in the final review notes, especially failed/unprocessed pages and missing
+account/date/amount fields.
 
 ### Step 2 — classify (your only job)
 
-Classify `classification_worklist` — **one entry per merchant**, not per
-transaction. Do not print classifications in chat (that is
-`OUTPUT_CONTRACT_FAILED`). Classify, then immediately call step 3.
+Akahu classifications are already stored for confidently mapped rows. Classify
+only the returned `classification_worklist` — one entry per merchant and
+direction. Include `merchant` and `direction` exactly as returned; a payer may
+appear once as an inflow and once as an outflow. The list intentionally contains ambiguous Akahu categories
+(for example broad `Other`, person-to-person credits, cash, and household
+spend). Apply the servicing rules below using the NZFCC/category as evidence,
+not as an unquestioned answer. Do not print classifications in chat (that is
+`OUTPUT_CONTRACT_FAILED`). If the worklist is empty, call step 3 with an empty
+classifications array. Otherwise classify, then immediately call step 3.
 
 Order the tool argument: inflows first (salary/benefit/rental), then
-rent / insurance / utilities, then the rest. One `compute_summary` call.
+rent / insurance / utilities, then the rest. Send at most 20 merchant entries
+per `compute_summary` call with `merge_classifications: true`; wait for each
+successful response before sending the next chunk. Every call uses the same
+`batch_id`. This lets the server merge the model's review labels with the saved
+Akahu classifications without resending transaction rows.
 
 Each entry:
 
 ```
-merchant (verbatim) | category | include_in_living_expenses | confidence
+merchant (verbatim) | direction (verbatim) | category | include_in_living_expenses | confidence
 reason (no arithmetic) | suggested_frequency | is_business | business_reason
 insurance_type if insurance | utility_type if utilities | income_type if income
 risk_flag only if the merchant is one of the three named below
@@ -158,15 +170,14 @@ more than thirty guesses.
 
 **A conversion-rate line IS a purchase — classify it by its merchant.**
 `POS W/D 23.00USD @ 0.5922 conversion rate OPENAI OPENAI.COM CA` is an
-OpenAI charge that happened to be billed in USD. The extractor now lifts the
-merchant off the international-transaction-fee row beneath it, so the name is
-in the description. Treat it exactly as you would the same merchant billed in
+OpenAI charge that happened to be billed in USD. Akahu may include the merchant
+in the description; use it when present. Treat it as you would the same merchant billed in
 NZD — SaaS to `monthly_subscriptions` or `is_business` yes, as the merchant
 warrants. Do NOT fall back to `unclear` because the text contains an exchange
 rate.
 Only a conversion line with **no merchant name at all** stays `unclear`,
 include false, reason `foreign currency conversion line item, merchant not
-printed`. On this binder that is refunds, not purchases.
+printed`.
 
 `suggested_frequency` is a descriptor hint only (`WEEKLY` in the text, known
 monthly subscription). The engine measures date gaps and wins.
@@ -189,7 +200,8 @@ It never infers business from the merchant name.
 
 ### Step 3 — compute_summary
 
-POST `{ batch_id, classifications }` immediately. No chat first.
+POST `{ batch_id, merge_classifications: true, classifications }` for each
+chunk immediately. No chat first.
 If `batch_id` is null, report `batch_store_error` and stop. Do not send
 `canonical` (it truncates on a real binder).
 
@@ -198,8 +210,8 @@ If a required block is missing, do not invent it.
 
 ### Step 4 — render_report
 
-Only after Gate 2. POST `{ summary_id, applicant }` — not the summary body.
-Give the user `download_url` exactly. Do not set `include_base64`.
+Only after Gate 2. POST `{ summary_id, format: "both" }` — not the summary body.
+Give the user both `download_url` and `html_download_url` exactly. Do not set `include_base64`.
 If `status` is `not_published`, report that; do not claim delivery.
 
 ## 2. Gate 2 — before render (from compute_summary JSON only)
@@ -276,9 +288,9 @@ is still unresolved.
   amount. Do not treat that as SELFCHECK_FAILED.
 - C9 `audit.join_miss_rows` > 0 → WARN, one repair pass, then still render.
   Do NOT compare the length of `classifications` against the transaction
-  count: one merchant entry covers every row of that merchant, so 238
+  count: one merchant-and-direction entry may cover multiple rows, so 238
   merchant entries legitimately classify 611 rows and that comparison fails
-  a correct run every time. Report the count in the six-line summary. Never
+  a correct run every time. Report the count in the concise audit summary. Never
   treat C9 as SELFCHECK_FAILED — like C10, it describes a file that needs
   review, not a file that cannot be rendered
 - C10 Before render, repair every unclear row that names a school, a company,
@@ -288,7 +300,7 @@ is still unresolved.
   unclear is still >15%, WARN and still render, and report the count. Do not
   treat C10 as SELFCHECK_FAILED.
 - C11 `part4` field absent (empty array OK only with no-liability status)
-- C12 applicant fields not from extractor and not `Not provided in binder`
+- C12 applicant fields not from the assessment result and not `Not provided in binder`
 - C13 accepted statement missing from account/document index, or label is
   an internal hash
 - C14 accepted statement missing conduct results
@@ -358,7 +370,7 @@ names. Do not invent numbers. Printing classifications instead of calling
 
 ## 4. Applicant
 
-Copy extractor `applicant` / account-holder fields verbatim. Missing →
+Copy `applicant` fields from the tool result verbatim. Missing →
 `Not provided in binder`. Do not open a PDF to check a name. Do not infer
 age or dependants.
 
@@ -372,7 +384,7 @@ are not a substitute. If you have classified but not called
 A header-only Part 4, or Part 5 `spend` instead of `annual_spend`, is a
 FAIL. Copy tool fields; never recompute.
 
-## 6. Closing summary (six lines, copied from tools)
+## 6. Closing summary (copied from tools)
 
 ```
 transactions extracted: <n>   classified: <n>   unclear: <n>
@@ -381,6 +393,7 @@ salary monthly equivalent: <from income>
 grocery monthly equivalent: <from part1>
 recommended monthly living: <recommended_monthly_living>
 download: <download_url>
+html report: <html_download_url>
 self-check: C1-C18 pass
 ```
 

@@ -124,6 +124,11 @@
           "type": "string",
           "description": "Stable id from the extract/normalize layer. Must match a canonical row."
         },
+        "direction": {
+          "type": "string",
+          "enum": ["inflow", "outflow"],
+          "description": "Optional scope for merchant-level decisions. Include the worklist direction so one merchant can receive separate decisions for credits and debits."
+        },
         "category": {
           "$ref": "#/$defs/category"
         },

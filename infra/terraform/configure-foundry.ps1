@@ -88,6 +88,63 @@ function Write-Section {
     Write-Host "========================================" -ForegroundColor Yellow
 }
 
+# Write UTF-8 with no byte-order mark.
+# 'Set-Content -Encoding UTF8' means UTF-8 *with* a BOM on PowerShell 5.1, and a
+# leading BOM makes strict JSON parsers reject the generated spec outright. The
+# .NET writer also resolves paths against the process working directory rather
+# than PowerShell's, so the path is made absolute first.
+function Write-Utf8NoBom {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+
+    $fullPath = [System.IO.Path]::GetFullPath(
+        [System.IO.Path]::Combine((Get-Location).ProviderPath, $Path)
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($fullPath, $Content, $utf8NoBom)
+}
+
+# Read every Terraform output once, instead of shelling out per key.
+# 'terraform output -raw <missing-key>' writes to stderr; with
+# $ErrorActionPreference = "Stop" PowerShell 5.1 turns that into a terminating
+# NativeCommandError, so a single stale or renamed output used to kill the whole
+# script. Reading the set as JSON means a missing key is just an absent key.
+$script:TfOutputs = $null
+
+function Get-TfOutput {
+    param([Parameter(Mandatory = $true)][string]$Name)
+
+    if ($null -eq $script:TfOutputs) {
+        $script:TfOutputs = @{}
+        try {
+            $ErrorActionPreference = "Continue"
+            $json = (terraform output -json 2>&1 | Where-Object { $_ -is [string] }) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($json)) {
+                $parsed = $json | ConvertFrom-Json
+                foreach ($prop in $parsed.PSObject.Properties) {
+                    $script:TfOutputs[$prop.Name] = $prop.Value.value
+                }
+            }
+        }
+        catch {
+            Write-Warning-Custom "Could not read Terraform outputs: $($_.Exception.Message)"
+        }
+        finally {
+            $ErrorActionPreference = "Stop"
+        }
+    }
+
+    if ($script:TfOutputs.ContainsKey($Name)) {
+        $value = $script:TfOutputs[$Name]
+        if ($null -eq $value) { return "" }
+        if ($value -is [string]) { return $value }
+        return [string]$value
+    }
+    return ""
+}
+
 Write-Host ""
 Write-Info "Azure AI Foundry Post-Configuration Script"
 Write-Info "Automates OpenAPI generation and provides manual setup instructions"
@@ -101,8 +158,8 @@ Write-Section "STEP 1: Generate OpenAPI Spec with Function URL"
 
 # Get API base URL from Terraform output
 Write-Info "Retrieving Function App URL from Terraform output..."
-$apiBaseUrl = terraform output -raw function_api_base_url 2>$null
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($apiBaseUrl)) {
+$apiBaseUrl = Get-TfOutput "function_api_base_url"
+if ([string]::IsNullOrWhiteSpace($apiBaseUrl)) {
     Write-Error-Custom "Failed to get Function API URL from Terraform."
     Write-Error-Custom "Run 'terraform apply' first or check that outputs are available."
     exit 1
@@ -110,13 +167,16 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($apiBaseUrl)) {
 
 Write-Success "Function API Base URL: $apiBaseUrl"
 
-# Get unique suffix for output filename
-$suffix = terraform output -raw unique_suffix 2>$null
+# Get unique suffix for output filename. State written before unique_suffix
+# existed as an output still has to work, hence the fallback.
+$suffix = Get-TfOutput "unique_suffix"
 if ([string]::IsNullOrWhiteSpace($suffix)) {
+    Write-Warning-Custom "terraform output 'unique_suffix' unavailable - naming the generated spec 'deployed'"
+    Write-Info "Run 'terraform apply' once to publish the output, then re-run this script."
     $suffix = "deployed"
 }
 
-$funcAppName = terraform output -raw function_app_name 2>$null
+$funcAppName = Get-TfOutput "function_app_name"
 if ([string]::IsNullOrWhiteSpace($funcAppName)) {
     Write-Error-Custom "Failed to get Function App name from Terraform output."
     exit 1
@@ -143,7 +203,7 @@ $openApiSpec.servers = @(
 
 # Write environment-specific OpenAPI spec
 $outputPath = Join-Path $OutputDir "openapi-servicing-$suffix.json"
-$openApiSpec | ConvertTo-Json -Depth 100 | Set-Content $outputPath -Encoding UTF8
+Write-Utf8NoBom -Path $outputPath -Content ($openApiSpec | ConvertTo-Json -Depth 100)
 
 Write-Success "Generated: $outputPath"
 Write-Warning-Custom "DO NOT COMMIT THIS FILE - it contains environment-specific URL"
@@ -172,7 +232,7 @@ else {
     }
 
     # Get resource group
-    $resourceGroup = terraform output -raw resource_group_name 2>$null
+    $resourceGroup = Get-TfOutput "resource_group_name"
     if ([string]::IsNullOrWhiteSpace($resourceGroup)) {
         Write-Error-Custom "Failed to get resource group name from Terraform output."
         exit 1
@@ -268,28 +328,51 @@ Write-Section "STEP 3: Manual Azure AI Foundry Configuration"
 Write-Info "The following steps CANNOT be automated (no API available):"
 Write-Host ""
 
-# Check if Foundry resources were created
-$createFoundry = terraform output -raw create_ai_foundry_resources 2>$null
-$foundryCreated = $createFoundry -eq "true"
+# Check if Foundry resources were created.
+# create_ai_foundry_resources is an input VARIABLE, not an output - asking
+# 'terraform output' for it could never succeed. Infer from what actually landed
+# in state instead, covering both the classic Hub/Project and the newer
+# AIServices shape.
+$projectName = Get-TfOutput "aiservices_project_name"
+if ([string]::IsNullOrWhiteSpace($projectName)) {
+    $projectName = Get-TfOutput "ai_foundry_project_name"
+}
+$hubName = Get-TfOutput "ai_foundry_hub_id"
+$aiServicesName = Get-TfOutput "aiservices_account_name"
+$modelDeployment = Get-TfOutput "aiservices_gpt4o_deployment_name"
+if ([string]::IsNullOrWhiteSpace($modelDeployment)) {
+    $modelDeployment = Get-TfOutput "ai_foundry_model_deployment_name"
+}
+$portalUrl = Get-TfOutput "aiservices_portal_url"
+
+$foundryCreated = -not (
+    [string]::IsNullOrWhiteSpace($projectName) -and
+    [string]::IsNullOrWhiteSpace($hubName) -and
+    [string]::IsNullOrWhiteSpace($aiServicesName)
+)
 
 if ($foundryCreated) {
-    $projectName = terraform output -raw ai_foundry_project_name 2>$null
-    $hubName = terraform output -raw ai_foundry_hub_id 2>$null
-    $aiServicesName = terraform output -raw ai_foundry_ai_services_name 2>$null
-    $modelDeployment = terraform output -raw ai_foundry_model_deployment_name 2>$null
-    
     Write-Success "Terraform created the following Foundry resources:"
-    Write-Host "  - AI Hub: $hubName" -ForegroundColor Gray
-    Write-Host "  - AI Project: $projectName" -ForegroundColor Gray
-    Write-Host "  - AI Services: $aiServicesName" -ForegroundColor Gray
-    if ($modelDeployment -and $modelDeployment -ne "null") {
+    if (-not [string]::IsNullOrWhiteSpace($hubName)) {
+        Write-Host "  - AI Hub: $hubName" -ForegroundColor Gray
+    }
+    if (-not [string]::IsNullOrWhiteSpace($aiServicesName)) {
+        Write-Host "  - AI Services: $aiServicesName" -ForegroundColor Gray
+    }
+    if (-not [string]::IsNullOrWhiteSpace($projectName)) {
+        Write-Host "  - AI Project: $projectName" -ForegroundColor Gray
+    }
+    if (-not [string]::IsNullOrWhiteSpace($modelDeployment)) {
         Write-Host "  - Model Deployment: $modelDeployment" -ForegroundColor Gray
+    }
+    if (-not [string]::IsNullOrWhiteSpace($portalUrl)) {
+        Write-Host "  - Portal: $portalUrl" -ForegroundColor Gray
     }
     Write-Host ""
 }
 else {
-    Write-Warning-Custom "Terraform did NOT create Foundry resources (create_ai_foundry_resources=false)"
-    Write-Info "You must create Hub and Project manually at https://ai.azure.com"
+    Write-Warning-Custom "No Foundry resources found in Terraform state (create_ai_foundry_resources / create_foundry_aiservices both false?)"
+    Write-Info "You must create the Project manually at https://ai.azure.com"
     Write-Host ""
 }
 

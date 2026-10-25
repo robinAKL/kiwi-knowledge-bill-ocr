@@ -1,7 +1,9 @@
 # Secrets — never commit
 .env
 .env.*
-local.settings.json
+!.env.example
+.envrc
+**/local.settings.json
 
 # OS / editor
 .DS_Store
@@ -37,6 +39,8 @@ VIKAS-ATTACHMENTS-ANALYSIS.md
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+!*.tfvars.*example
+*.tfplan
 .terraform.lock.hcl
 tfplan
 crash.log

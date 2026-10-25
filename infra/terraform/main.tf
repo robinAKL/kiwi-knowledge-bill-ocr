@@ -73,7 +73,8 @@ locals {
 # ===========================
 
 resource "random_string" "suffix" {
-  # Only generate random suffix when not using existing backend or unique_suffix not provided
+  # deploy.ps1 supplies a suffix to keep all resources in a stack aligned.
+  # This resource remains the fallback for direct Terraform use.
   count   = var.use_existing_backend && var.unique_suffix != "" ? 0 : 1
   length  = 6
   special = false
@@ -93,7 +94,6 @@ locals {
   function_app_name     = "${var.project_name}-func-${local.suffix}"
   app_service_plan_name = "${var.project_name}-asp-${local.suffix}"
   app_insights_name     = "${var.project_name}-ai-${local.suffix}"
-  doc_intel_name        = "${var.project_name}-di-${local.suffix}"
 
   # Storage containers
   containers = var.storage_containers
@@ -163,12 +163,6 @@ data "azurerm_linux_function_app" "existing" {
   resource_group_name = local.resource_group_name_final
 }
 
-data "azurerm_cognitive_account" "existing_doc_intelligence" {
-  count               = var.use_existing_backend && var.existing_document_intelligence_name != "" ? 1 : 0
-  name                = var.existing_document_intelligence_name
-  resource_group_name = local.resource_group_name_final
-}
-
 data "azurerm_service_plan" "existing" {
   count               = var.use_existing_backend && var.existing_app_service_plan_name != "" ? 1 : 0
   name                = var.existing_app_service_plan_name
@@ -204,25 +198,8 @@ locals {
 resource "azurerm_storage_container" "main" {
   for_each              = local.create_backend_resources ? toset(local.containers) : []
   name                  = each.value
-  storage_account_name  = azurerm_storage_account.main[0].name
+  storage_account_id    = azurerm_storage_account.main[0].id
   container_access_type = "private"
-}
-
-# ===========================
-# Document Intelligence
-# ===========================
-
-resource "azurerm_cognitive_account" "doc_intelligence" {
-  count               = local.create_backend_resources ? 1 : 0
-  name                = local.doc_intel_name
-  resource_group_name = local.resource_group_name_final
-  location            = var.location
-  kind                = "FormRecognizer"
-  sku_name            = var.document_intelligence_sku
-
-  custom_subdomain_name = local.doc_intel_name
-
-  tags = local.common_tags
 }
 
 # ===========================
@@ -286,7 +263,7 @@ resource "azurerm_linux_function_app" "main" {
     }
 
     cors {
-      allowed_origins = ["https://portal.azure.com"]
+      allowed_origins = ["https://portal.azure.com", "https://ai.azure.com"]
     }
 
     # Production hardening
@@ -298,20 +275,25 @@ resource "azurerm_linux_function_app" "main" {
   app_settings = merge(
     {
       # Platform/Deployment-Managed (auto-wired from Terraform)
-      "AzureWebJobsStorage"      = azurerm_storage_account.main[0].primary_connection_string
-      "AzureWebJobsFeatureFlags" = "EnableWorkerIndexing"
-      "FUNCTIONS_WORKER_RUNTIME" = "python"
-      "WEBSITE_RUN_FROM_PACKAGE" = "1"
+      "AzureWebJobsStorage"            = azurerm_storage_account.main[0].primary_connection_string
+      "AzureWebJobsFeatureFlags"       = "EnableWorkerIndexing"
+      "FUNCTIONS_WORKER_RUNTIME"       = "python"
+      "FUNCTIONS_WORKER_PROCESS_COUNT" = "1"
+      # Linux Python needs Oryx to install requirements.txt during publish.
+      # WEBSITE_RUN_FROM_PACKAGE disables this remote build path.
+      "ENABLE_ORYX_BUILD"              = "true"
+      "SCM_DO_BUILD_DURING_DEPLOYMENT" = "true"
 
-      # Operator-Provided (set via terraform.tfvars)
-      "DOCUMENTINTELLIGENCE_ENDPOINT"        = azurerm_cognitive_account.doc_intelligence[0].endpoint
-      "DOCUMENTINTELLIGENCE_KEY"             = var.use_managed_identity ? "" : azurerm_cognitive_account.doc_intelligence[0].primary_access_key
+      # Operator-Provided (set via Function App settings)
       "STATEMENTS_STORAGE_CONNECTION_STRING" = azurerm_storage_account.main[0].primary_connection_string
       "EXTRACT_ALLOWED_BINDERS"              = join(",", local.containers)
 
       # Optional Container Overrides (operator can customize)
       "REPORTS_CONTAINER" = var.reports_container_override != "" ? var.reports_container_override : "vikas-reports"
       "BATCHES_CONTAINER" = var.batches_container_override != "" ? var.batches_container_override : "vikas-batches"
+
+      # Replace this placeholder in Function App settings before running an assessment.
+      "AKAHU_APPLY_API_KEY" = "REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY"
     },
     # Telemetry wiring only when Application Insights is created
     local.enable_app_insights ? {
@@ -328,11 +310,15 @@ resource "azurerm_linux_function_app" "main" {
   lifecycle {
     ignore_changes = [
       # Platform/deploy mutates these keys after create; do not ignore the whole app_settings map
-      app_settings["WEBSITE_RUN_FROM_PACKAGE"],
       app_settings["AzureWebJobsStorage"],
+      # Operator-managed Akahu credential is set in the Function App portal.
+      app_settings["AKAHU_APPLY_API_KEY"],
       app_settings["APPLICATIONINSIGHTS_CONNECTION_STRING"],
+      app_settings["BUILD_FLAGS"],
+      app_settings["XDG_CACHE_HOME"],
       site_config[0].application_insights_connection_string,
       site_config[0].application_insights_key,
+      tags["hidden-link: /app-insights-resource-id"],
     ]
   }
 }
@@ -342,14 +328,6 @@ locals {
   function_app_name_final       = var.use_existing_backend ? data.azurerm_linux_function_app.existing[0].name : azurerm_linux_function_app.main[0].name
   function_app_default_hostname = var.use_existing_backend ? data.azurerm_linux_function_app.existing[0].default_hostname : azurerm_linux_function_app.main[0].default_hostname
   function_app_principal_id     = var.use_existing_backend ? data.azurerm_linux_function_app.existing[0].identity[0].principal_id : azurerm_linux_function_app.main[0].identity[0].principal_id
-}
-
-# Grant Function App managed identity access to Document Intelligence
-resource "azurerm_role_assignment" "func_to_doc_intel" {
-  count                = var.use_managed_identity && local.create_backend_resources ? 1 : 0
-  scope                = azurerm_cognitive_account.doc_intelligence[0].id
-  role_definition_name = "Cognitive Services User"
-  principal_id         = azurerm_linux_function_app.main[0].identity[0].principal_id
 }
 
 # ===========================
@@ -558,7 +536,7 @@ resource "azapi_resource" "aiservices_project" {
 
   body = {
     properties = {
-      friendlyName = "${var.project_name} Foundry Project"
+      displayName = "${var.project_name} Foundry Project"
     }
   }
 

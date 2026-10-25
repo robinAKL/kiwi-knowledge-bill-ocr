@@ -6,8 +6,9 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from datetime import date
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import azure.functions as func
 
@@ -18,9 +19,7 @@ sys.path.insert(0, str(ROOT.parent))
 from compute_summary import compute_summary  # noqa: E402
 from extract_normalize import (  # noqa: E402
     BatchNotFound,
-    classification_worklist as _classification_worklist,
     ExtractionError,
-    extract_and_normalize as _extract_and_normalize,
     load_batch as _load_batch,
     merge_classifications as _merge_classifications,
     publish_report as _publish_report,
@@ -28,8 +27,13 @@ from extract_normalize import (  # noqa: E402
 )
 from render_html import build_report_artifacts  # noqa: E402
 from render_report import build_workbook  # noqa: E402
+from akahu_apply import AkahuError, AkahuInputError, run_akahu_assessment  # noqa: E402
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
+
+
+def _nz_today() -> str:
+    return datetime.now(ZoneInfo("Pacific/Auckland")).date().isoformat()
 
 
 def _json(req: func.HttpRequest) -> dict:
@@ -55,88 +59,47 @@ def _err(message: str, status=400) -> func.HttpResponse:
     )
 
 
-@app.route(route="extract_and_normalize", methods=["POST"])
-def extract_and_normalize(req: func.HttpRequest) -> func.HttpResponse:
-    """Document Intelligence prebuilt-layout -> canonical transaction rows.
-
-    Accepts `file_urls` (what an agent can supply) or `files` with
-    `content_base64` (what a script holding the bytes can supply).
+@app.route(route="assess_with_akahu", methods=["POST"])
+def assess_with_akahu(req: func.HttpRequest) -> func.HttpResponse:
+    """Read a private Blob case folder, submit its PDFs to Akahu Apply, and
+    return an Akahu-enriched canonical batch plus only the rows needing AI
+    judgement. This path never invokes Document Intelligence.
     """
     try:
         body = _json(req)
-    except ValueError as exc:
-        return _err(str(exc))
-
-    files = body.get("files") or []
-    file_urls = body.get("file_urls") or []
-    binder = body.get("binder") or None
-    prefix = body.get("prefix") or None
-    assessment_date = body.get("assessment_date") or date.today().isoformat()
-
-    if not files and not file_urls and not binder:
-        return _err("supply binder, file_urls or files; extraction has nothing to read", 400)
-
-    try:
-        batch = _extract_and_normalize(
-            files, assessment_date, file_urls=file_urls, binder=binder, prefix=prefix
-        )
-    except ExtractionError as exc:
-        # Missing credentials or an unreadable binder: say so, return no rows.
-        return _ok(
-            {
-                "assessment_date": assessment_date,
-                "applicant": {
-                    "Full Name(s)": "Not provided in binder",
-                    "Age(s)": "Not provided in binder",
-                    "Dependants": "Not provided in binder",
-                    "Address and living situation": "Not provided in binder",
-                },
-                "accounts": [],
-                "document_index": [],
-                "transaction_count": 0,
-                "nonzero_amount_count": 0,
-                "transactions_omitted": True,
-                "status": "extract_failed",
-                "message": str(exc),
-                "file_count": len(files) + len(file_urls),
-            },
-            status=200,
-        )
-
-    # One entry per merchant needing judgement, instead of one per row. This is
-    # what the caller classifies; the rows stay here.
-    batch["classification_worklist"] = _classification_worklist(batch)
-
-    # Store the batch server-side so the next tool call can name it instead of
-    # carrying it. A failure to store is not fatal - the full canonical is still
-    # in this response for script callers - but it must be visible, because a
-    # silently missing batch_id sends the agent back to the 290 KB round trip
-    # that truncates.
-    try:
-        batch["batch_id"] = _store_batch(batch)
+        binder = body.get("binder")
+        prefix = body.get("prefix")
+        assessment_date = body.get("assessment_date") or _nz_today()
+        if not binder or not prefix:
+            return _err("binder and a case-specific prefix are required; refusing to scan an entire shared container")
+        batch = run_akahu_assessment(str(binder), str(prefix) if prefix else None, str(assessment_date))
+        worklist = batch.pop("classification_worklist", [])
+        automatic = batch.get("akahu_classifications") or []
+        audit = batch.get("akahu_audit") or {}
+        try:
+            batch_id = _store_batch(batch)
+        except Exception as exc:  # noqa: BLE001
+            return _err(f"Akahu completed, but the canonical batch could not be stored: {exc}", status=503)
+        return _ok({
+            "status": "ready_for_classification",
+            "assessment_date": assessment_date,
+            "batch_id": batch_id,
+            "transaction_count": len(batch.get("transactions") or []),
+            "account_count": len(batch.get("accounts") or []),
+            "automatic_classification_count": len(automatic),
+            "review_count": len(worklist),
+            "classification_worklist": worklist,
+            "akahu_audit": audit,
+            "message": "Akahu data is normalized. Classify the review worklist, then call compute_summary with batch_id; saved Akahu classifications are merged automatically.",
+        })
+    except AkahuInputError as exc:
+        return _err(str(exc), status=422)
+    except AkahuError as exc:
+        return _err(str(exc), status=502)
+    except (ExtractionError, ValueError) as exc:
+        return _err(str(exc), status=422)
     except Exception as exc:  # noqa: BLE001
-        batch["batch_id"] = None
-        batch["batch_store_error"] = str(exc)
-
-    txns = batch.get("transactions") or []
-    batch["status"] = "ok" if txns else "extract_failed"
-    batch["file_count"] = len(batch["accounts"]) or (len(files) + len(file_urls))
-    batch["transaction_count"] = len(txns)
-    batch["nonzero_amount_count"] = sum(
-        1 for t in txns if float(t.get("amount") or 0) != 0
-    )
-    if not txns:
-        batch["message"] = (
-            "no transactions could be read from the supplied files; "
-            + "; ".join(batch.get("errors") or ["no reason recorded"])
-        )
-    # Agents blow the gpt-5 output cap if we also hand back 611 rows. The
-    # rows stay in blob storage under batch_id. Scripts that need the array
-    # pass include_transactions=true.
-    if not body.get("include_transactions"):
-        batch.pop("transactions", None)
-        batch["transactions_omitted"] = True
-    return _ok(batch)
+        return _err(f"Akahu assessment failed ({type(exc).__name__}): {exc}", status=502)
 
 
 def _as_classification_payload(raw):
@@ -174,7 +137,7 @@ def _check_not_truncated(canonical: dict, classifications) -> None:
                 raise ValueError(
                     f"canonical.transactions[{i}] is {row!r}, so this request body was "
                     f"truncated in transit ({len(rows)} rows arrived). Do not resend the "
-                    "canonical batch: call extract_and_normalize and pass the batch_id "
+                    "canonical batch: call assess_with_akahu and pass the batch_id "
                     "it returns instead of canonical."
                 )
 
@@ -225,7 +188,7 @@ def _slim_summary_for_http(summary: dict, body: dict) -> dict:
 def compute_summary_http(req: func.HttpRequest) -> func.HttpResponse:
     """Totals from a canonical batch plus the model's classifications.
 
-    Prefer `batch_id`: name the batch extract_and_normalize already stored and
+    Prefer `batch_id`: name the batch assess_with_akahu already stored and
     the server reads it itself. Passing `canonical` inline still works for
     scripts that hold it, but an agent cannot carry a real binder's batch - it
     is hundreds of kilobytes, and the tool call is truncated mid-array.
@@ -261,7 +224,12 @@ def compute_summary_http(req: func.HttpRequest) -> func.HttpResponse:
                 )
 
         _check_not_truncated(canonical, classifications)
+        # The calculator combines saved Akahu row-level mappings with the
+        # Agent's unresolved merchant decisions, preserving Akahu decisions
+        # unless the Agent supplies an explicit transaction_id correction.
         summary = compute_summary(canonical, classifications)
+        if canonical.get("akahu_audit"):
+            summary["akahu_audit"] = canonical["akahu_audit"]
         if store_stats is not None:
             summary["classification_store"] = store_stats
 

@@ -18,13 +18,13 @@
     - validate: Validate Terraform configuration
     - fmt: Format check Terraform files
     - plan: Generate execution plan
-    - apply: Apply infrastructure changes (USE WITH CAUTION)
+    - apply: Apply infrastructure changes, publish Function code, generate OpenAPI, and verify routes (USE WITH CAUTION)
     - deploy-functions: Deploy Function App code
     - generate-openapi: Generate OpenAPI spec with Function URL
     - configure-foundry: Run post-deployment Foundry configuration helper
     - outputs: Show Terraform outputs
     - destroy: Destroy all resources (USE WITH EXTREME CAUTION)
-    - all: One-click orchestration - runs init/validate/plan, then apply/deploy-functions/generate-openapi/outputs with a yes/no confirmation gate before each state-changing step (use -AutoApprove for fully unattended)
+    - all: One-click orchestration - runs init/validate/plan, then the complete apply and deployment pipeline (use -AutoApprove for fully unattended)
 
 .PARAMETER VarFile
     Path to terraform.tfvars file (default: terraform.tfvars)
@@ -135,7 +135,7 @@ function Test-Prerequisites {
     }
 
     # Check Functions Core Tools (for deploy-functions and the all-in-one orchestration)
-    if ($Action -eq 'deploy-functions' -or $Action -eq 'all') {
+    if ($Action -in @('apply', 'deploy-functions', 'all')) {
         try {
             $funcVersion = func --version
             Write-Success "Azure Functions Core Tools $funcVersion found"
@@ -183,6 +183,9 @@ function Invoke-TerraformFmt {
 # Terraform plan
 function Invoke-TerraformPlan {
     Write-Info "Generating Terraform execution plan..."
+
+    $deploymentSuffix = Resolve-DeploymentSuffix
+    Write-Info "Deployment suffix for this stack: $deploymentSuffix"
     
     $varFileArg = ""
     if (Test-Path $VarFile) {
@@ -194,10 +197,10 @@ function Invoke-TerraformPlan {
     }
 
     if ($varFileArg) {
-        terraform plan -out=tfplan $varFileArg
+        terraform plan -out=tfplan $varFileArg "-var=unique_suffix=$deploymentSuffix"
     }
     else {
-        terraform plan -out=tfplan
+        terraform plan -out=tfplan "-var=unique_suffix=$deploymentSuffix"
     }
 
     if ($LASTEXITCODE -ne 0) {
@@ -206,6 +209,122 @@ function Invoke-TerraformPlan {
     }
     Write-Success "Terraform plan generated: tfplan"
     Write-Warning "Review the plan above before running -Action apply"
+}
+
+# Keep the current suffix outside Terraform state so a destroy (or a portal-side
+# resource-group deletion) can be followed by a guaranteed different suffix.
+# The marker lives in .terraform, which is already ignored by Git.
+function Get-SuffixMarkerPath {
+    $terraformDataDir = Join-Path $PSScriptRoot ".terraform"
+    if (-not (Test-Path $terraformDataDir)) {
+        New-Item -ItemType Directory -Path $terraformDataDir -Force | Out-Null
+    }
+    return Join-Path $terraformDataDir "deployment-suffix.json"
+}
+
+function Read-SuffixMarker {
+    $path = Get-SuffixMarkerPath
+    if (-not (Test-Path $path)) {
+        return [pscustomobject]@{ current = ""; pending = "" }
+    }
+    try {
+        $marker = Get-Content $path -Raw | ConvertFrom-Json
+        return [pscustomobject]@{
+            current = [string]$marker.current
+            pending = [string]$marker.pending
+        }
+    }
+    catch {
+        Write-Error-Custom "Could not read deployment suffix marker: $path"
+        exit 1
+    }
+}
+
+function Write-SuffixMarker {
+    param([string]$Current, [string]$Pending)
+    $path = Get-SuffixMarkerPath
+    $json = [pscustomobject]@{ current = $Current; pending = $Pending } | ConvertTo-Json
+    [System.IO.File]::WriteAllText($path, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function New-DeploymentSuffix {
+    param([string]$Previous)
+    $alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    do {
+        $chars = for ($i = 0; $i -lt 6; $i++) {
+            [string](Get-Random -InputObject $alphabet.ToCharArray())
+        }
+        $candidate = $chars -join ""
+    } while ($candidate -eq $Previous)
+    return $candidate
+}
+
+function Test-AzureResourceGroupExists {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $result = & az group exists --name $Name --output tsv 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error-Custom "Could not check whether resource group '$Name' exists. Confirm Azure CLI access and try again."
+            exit $LASTEXITCODE
+        }
+        return ([string]$result).Trim().ToLowerInvariant() -eq "true"
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Resolve-DeploymentSuffix {
+    $marker = Read-SuffixMarker
+    if (-not [string]::IsNullOrWhiteSpace($marker.pending)) {
+        return $marker.pending
+    }
+
+    $stateSuffix = Get-TerraformOutputRaw -Name unique_suffix
+    $resourceGroup = Get-TerraformOutputRaw -Name resource_group_name
+    $previous = if (-not [string]::IsNullOrWhiteSpace($marker.current)) { $marker.current } else { $stateSuffix }
+
+    # Reuse-existing configurations may point at resources owned outside this
+    # deployment. Do not rotate their names automatically.
+    if (Test-Path $VarFile) {
+        $varContents = Get-Content $VarFile -Raw
+        if ($varContents -match '(?m)^\s*use_existing_(backend|resource_group)\s*=\s*true\b') {
+            if (-not [string]::IsNullOrWhiteSpace($stateSuffix)) { return $stateSuffix }
+            if (-not [string]::IsNullOrWhiteSpace($marker.current)) { return $marker.current }
+            if ($varContents -match '(?m)^\s*unique_suffix\s*=\s*"([a-z0-9]{4,8})"') { return $Matches[1] }
+            return "foundry"
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($resourceGroup) -and (Test-AzureResourceGroupExists -Name $resourceGroup)) {
+        if ([string]::IsNullOrWhiteSpace($previous)) { $previous = $stateSuffix }
+        if (-not [string]::IsNullOrWhiteSpace($previous)) {
+            Write-SuffixMarker -Current $previous -Pending ""
+            return $previous
+        }
+    }
+
+    $next = New-DeploymentSuffix -Previous $previous
+    Write-SuffixMarker -Current $previous -Pending $next
+    Write-Info "Resource group is absent; queued a new suffix that differs from the previous deployment."
+    return $next
+}
+
+function Complete-DeploymentSuffix {
+    $marker = Read-SuffixMarker
+    $appliedSuffix = Get-TerraformOutputRaw -Name unique_suffix
+    if ([string]::IsNullOrWhiteSpace($appliedSuffix)) {
+        Write-Error-Custom "Terraform apply succeeded but the unique_suffix output is empty; cannot save the deployment suffix."
+        exit 1
+    }
+    if (-not [string]::IsNullOrWhiteSpace($marker.pending) -and $marker.pending -ne $appliedSuffix) {
+        Write-Error-Custom "Applied suffix '$appliedSuffix' differs from queued suffix '$($marker.pending)'. Check the Terraform plan before continuing."
+        exit 1
+    }
+    Write-SuffixMarker -Current $appliedSuffix -Pending ""
 }
 
 # Inspect the saved plan for resources that will be deleted or replaced.
@@ -253,6 +372,30 @@ function Invoke-TerraformApply {
         exit 1
     }
 
+    # Prevent applying a plan created before suffix resolution (or for a
+    # different stack generation).
+    $marker = Read-SuffixMarker
+    $expectedSuffix = if (-not [string]::IsNullOrWhiteSpace($marker.pending)) { $marker.pending } else { $marker.current }
+    if (-not [string]::IsNullOrWhiteSpace($expectedSuffix)) {
+        $planJsonRaw = terraform show -json tfplan
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($planJsonRaw)) {
+            Write-Error-Custom "Could not inspect tfplan to confirm its deployment suffix. Run -Action plan again."
+            exit 1
+        }
+        try {
+            $savedPlan = $planJsonRaw | ConvertFrom-Json
+            $plannedSuffix = [string]$savedPlan.planned_values.outputs.unique_suffix.value
+        }
+        catch {
+            Write-Error-Custom "Could not read the deployment suffix from tfplan. Run -Action plan again."
+            exit 1
+        }
+        if ($plannedSuffix -ne $expectedSuffix) {
+            Write-Error-Custom "tfplan suffix '$plannedSuffix' does not match the current deployment suffix '$expectedSuffix'. Run -Action plan again before applying."
+            exit 1
+        }
+    }
+
     if (-not $AutoApprove -and -not $SkipConfirm) {
         $confirm = Read-Host "Type 'yes' to apply the plan"
         if ($confirm -ne 'yes') {
@@ -269,9 +412,15 @@ function Invoke-TerraformApply {
     }
 
     Write-Success "Infrastructure deployed successfully"
-    Write-Info "Run -Action outputs to see deployment details"
-    Write-Info "Run -Action deploy-functions to deploy Function App code"
-    Write-Info "Run -Action configure-foundry to set up AI Foundry (if create_ai_foundry_resources=true)"
+    Complete-DeploymentSuffix
+
+    # An apply is the complete release operation: the Function package and the
+    # environment-specific OpenAPI document must match the infrastructure.
+    Invoke-DeployFunctions
+    Invoke-GenerateOpenAPI
+    Invoke-VerifyFunctions
+    Show-Outputs
+    Write-Info "The Foundry agent and its OpenAPI connection still require the documented portal setup."
 }
 
 # Deploy Function App code
@@ -312,7 +461,12 @@ function Invoke-DeployFunctions {
         Pop-Location
     }
 
-    Write-Info "Next step: Run -Action generate-openapi to update OpenAPI spec"
+    Write-Info "Required Akahu credential setting: AKAHU_APPLY_API_KEY"
+    Write-Info "Azure Portal: Function App '$funcAppName' -> Settings -> Environment variables -> App settings"
+    Write-Info "If the value is REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY, replace it with your Akahu Apply API key and save."
+    Write-Info "Do not put the API key in terraform.tfvars, this script, local .env, or the OpenAPI spec."
+
+    Write-Info "The OpenAPI file is generated automatically by -Action apply."
 }
 
 # Native terraform writes to stderr; Windows PowerShell 5.1 + $ErrorActionPreference=Stop
@@ -331,6 +485,44 @@ function Get-TerraformOutputRaw {
     finally {
         $ErrorActionPreference = $prev
     }
+}
+
+# Confirm that the published package is indexed by the Functions host.
+function Invoke-VerifyFunctions {
+    $funcAppName = Get-TerraformOutputRaw -Name function_app_name
+    $resourceGroup = Get-TerraformOutputRaw -Name resource_group_name
+    if ([string]::IsNullOrWhiteSpace($funcAppName) -or [string]::IsNullOrWhiteSpace($resourceGroup)) {
+        Write-Error-Custom "Could not read Function App/resource group outputs for deployment verification"
+        exit 1
+    }
+
+    $expected = @("assess_with_akahu", "compute_summary_http", "render_report")
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $listed = & az functionapp function list --resource-group $resourceGroup --name $funcAppName --query "[].name" --output tsv 2>$null
+            $azExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prev
+        }
+        if ($azExit -eq 0) {
+            $names = @($listed | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim().Split('/')[-1] })
+            $missing = @($expected | Where-Object { $_ -notin $names })
+            if ($missing.Count -eq 0) {
+                Write-Success "Function host lists all expected routes: $($expected -join ', ')"
+                return
+            }
+        }
+        if ($attempt -lt 6) {
+            Write-Info "Waiting for Functions host indexing (attempt $attempt of 6)..."
+            Start-Sleep -Seconds 10
+        }
+    }
+
+    Write-Error-Custom "Function deployment verification failed. Expected routes: $($expected -join ', '). Check Function App logs and deployment output."
+    exit 1
 }
 
 # Generate OpenAPI spec with Function URL
@@ -372,9 +564,17 @@ function Invoke-GenerateOpenAPI {
         1
     )
 
-    # Write environment-specific OpenAPI spec (DO NOT commit this)
-    $outputPath = Join-Path $PSScriptRoot "..\..\foundry\openapi-servicing-$suffix.json"
-    Set-Content -Path $outputPath -Value $openApiText -Encoding UTF8
+    # Write environment-specific OpenAPI spec (DO NOT commit this).
+    # UTF-8 with no BOM: 'Set-Content -Encoding UTF8' adds one on PowerShell 5.1
+    # and a leading BOM makes strict JSON parsers reject the spec.
+    $outputPath = [System.IO.Path]::GetFullPath(
+        [System.IO.Path]::Combine($PSScriptRoot, "..\..\foundry\openapi-servicing-$suffix.json")
+    )
+    [System.IO.File]::WriteAllText(
+        $outputPath,
+        $openApiText,
+        (New-Object System.Text.UTF8Encoding($false))
+    )
 
     Write-Success "Generated OpenAPI spec: $outputPath"
     Write-Warning "DO NOT commit this file to Git (contains environment-specific URL)"
@@ -400,8 +600,7 @@ function Show-Outputs {
     }
 
     Write-Info ""
-    Write-Info "For sensitive outputs (connection strings, keys), run:"
-    Write-Info "  terraform output -json"
+    Write-Info "Sensitive Terraform outputs are redacted by Terraform. Retrieve credentials from Azure Portal or Key Vault as needed."
 }
 
 # Terraform destroy
@@ -425,23 +624,21 @@ function Invoke-TerraformDestroy {
     if (Test-Path $VarFile) {
         $varFileArg = "-var-file=$VarFile"
     }
-
-    if ($AutoApprove) {
-        if ($varFileArg) {
-            terraform destroy -auto-approve $varFileArg
-        }
-        else {
-            terraform destroy -auto-approve
+    $currentSuffix = (Read-SuffixMarker).current
+    if ([string]::IsNullOrWhiteSpace($currentSuffix)) {
+        $currentSuffix = Get-TerraformOutputRaw -Name unique_suffix
+    }
+    if (-not [string]::IsNullOrWhiteSpace($currentSuffix)) {
+        $marker = Read-SuffixMarker
+        if ([string]::IsNullOrWhiteSpace($marker.current)) {
+            Write-SuffixMarker -Current $currentSuffix -Pending $marker.pending
         }
     }
-    else {
-        if ($varFileArg) {
-            terraform destroy $varFileArg
-        }
-        else {
-            terraform destroy
-        }
-    }
+    $terraformArgs = @()
+    if ($AutoApprove) { $terraformArgs += "-auto-approve" }
+    if ($varFileArg) { $terraformArgs += $varFileArg }
+    if (-not [string]::IsNullOrWhiteSpace($currentSuffix)) { $terraformArgs += "-var=unique_suffix=$currentSuffix" }
+    terraform destroy @terraformArgs
 
     if ($LASTEXITCODE -ne 0) {
         Write-Error-Custom "Terraform destroy failed"
@@ -455,9 +652,9 @@ function Invoke-TerraformDestroy {
 function Invoke-All {
     Write-Info "============================================"
     Write-Info "ONE-CLICK ORCHESTRATION (-Action all)"
-    Write-Info "Sequence: init -> validate -> plan -> [confirm] apply -> [confirm] deploy-functions -> [confirm] generate-openapi -> outputs"
+    Write-Info "Sequence: init -> validate -> plan -> [confirm] apply -> publish Function -> generate OpenAPI -> verify routes -> outputs"
     if ($AutoApprove) {
-        Write-Warning "-AutoApprove is set: all confirmation gates are SKIPPED (fully unattended). This WILL create billable Azure resources."
+        Write-Warning "-AutoApprove is set: apply confirmation is skipped. This WILL create billable Azure resources."
     }
     Write-Info "============================================"
 
@@ -492,7 +689,7 @@ function Invoke-All {
         Write-Success "Destroy check: plan contains 0 resources to delete/replace."
     }
 
-    # 5. Gate: apply (creates billable resources)
+    # 5. Gate: apply and complete application deployment (creates billable resources)
     $doApply = $AutoApprove
     if (-not $AutoApprove) {
         Write-Warning "Target subscription: $env:ARM_SUBSCRIPTION_ID"
@@ -505,35 +702,6 @@ function Invoke-All {
         return
     }
     Invoke-TerraformApply -SkipConfirm
-
-    # 5. Gate: deploy Function App code
-    $doFunctions = $AutoApprove
-    if (-not $AutoApprove) {
-        $ans = Read-Host "Deploy Function App code now? Type 'yes' to deploy, anything else to skip"
-        $doFunctions = ($ans -eq 'yes')
-    }
-    if ($doFunctions) {
-        Invoke-DeployFunctions
-    }
-    else {
-        Write-Warning "Skipped function deployment. Run '-Action deploy-functions' later when ready."
-    }
-
-    # 6. Gate: generate OpenAPI spec with the deployed Function URL
-    $doOpenApi = $AutoApprove
-    if (-not $AutoApprove) {
-        $ans = Read-Host "Generate OpenAPI spec with the Function URL now? Type 'yes' to generate, anything else to skip"
-        $doOpenApi = ($ans -eq 'yes')
-    }
-    if ($doOpenApi) {
-        Invoke-GenerateOpenAPI
-    }
-    else {
-        Write-Warning "Skipped OpenAPI generation. Run '-Action generate-openapi' later when ready."
-    }
-
-    # 7. Show outputs
-    Show-Outputs
 
     Write-Success "One-click orchestration finished."
     Write-Info "Reminder: the Foundry agent + OpenAPI tool wiring is a manual step in https://ai.azure.com (cannot be automated by Terraform)."

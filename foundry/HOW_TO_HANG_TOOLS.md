@@ -1,67 +1,91 @@
-# How to hang the 3 functions on a Foundry agent
+# Connect the Akahu servicing flow to AI Foundry
 
-Foundry Playground cannot run our Python by itself (Code Interpreter improvises and gets Part 1 wrong). The agent must **call HTTP tools**. You hang **one OpenAPI 3.0 spec** that exposes three `operationId`s.
+The Agent uses one OpenAPI tool containing three operations: `assess_with_akahu`,
+`compute_summary`, and `render_report`. PDFs stay in private Azure Blob storage;
+the Agent sends only a container and a case folder. This flow does not use
+Document Intelligence or AI Search.
 
-| operationId | Who runs it | What it does |
-|---|---|---|
-| `extract_and_normalize` | Azure Function + Document Intelligence | PDF/image ? canonical transactions |
-| `compute_summary` | Azure Function (pure Python) | classifications + rows ? Part 1�4 numbers |
-| `render_report` | Azure Function + openpyxl | summary JSON ? `lender-assessment.xlsx` |
-
-The model **classifies** (JSON). It must not write Part 1 totals.
-
-Spec file in this repo: `foundry/openapi-servicing.json`.
-
-## 0. Azure pieces you create (once)
-
-1. **Function App** (Python 3.11+, HTTP trigger, same region as Foundry).
-2. **Document Intelligence** resource (you already created this). Give the Function App a key or managed identity with `Cognitive Services User` on that resource.
-3. Deploy the functions in `function_app/` (when present) so these routes exist:
-
-```
-POST https://<app>.azurewebsites.net/api/extract_and_normalize
-POST https://<app>.azurewebsites.net/api/compute_summary
-POST https://<app>.azurewebsites.net/api/render_report
-```
-
-4. Until Functions are deployed, you can still hang the spec, but the agent will get HTTP errors. **Calc tests run locally** without Azure (`python3 pipeline/test_compute_summary.py`).
-
-## 1. Put the Function URL into the spec
-
-Open `foundry/openapi-servicing.json`. Set:
-
-```yaml
-servers:
-  - url: https://<your-function-app>.azurewebsites.net/api
-```
-
-Every path must have an `operationId` using only letters, `_`, `-`.
-
-## 2. Hang it on the agent (Foundry portal)
-
-1. Open [https://ai.azure.com](https://ai.azure.com) ? your project ? the Vikas agent.
-2. **Tools / Actions** ? **Add**.
-3. Choose **OpenAPI 3.0 specified tool** (not Code Interpreter, not Bing).
-4. Name: `vikas_servicing`. Description: `Extract NZ bank statements, compute servicing totals, render Excel. Never invent Part 1 numbers.`
-5. Paste the contents of `foundry/openapi-servicing.json`.
-6. Authentication:
-   - First test: **Anonymous** only if the Function App allows it (dev only).
-   - Next: **API key** via a Foundry **Connected resource** (custom keys) holding `x-functions-key`.
-   - Production: **Managed identity**; Audience = the Function App / Easy Auth Application ID URI.
-7. Save. Confirm the tool shows three operations.
-8. **Turn Code Interpreter off** for this agent so it cannot bypass the calc tool.
-9. Agent instructions: use `foundry/agent-instructions.md` plus: *You must call extract_and_normalize, then return classifications, then call compute_summary, then render_report. Do not put dollar totals in chat except the 5-line audit summary from the tool output.*
-
-## 3. Run
-
-Attach statement PDFs ? send a short user message: `Assess servicing. assessment_date=2026-08-31.`  
-The agent should: extract ? classify ? compute_summary ? return xlsx from render_report.
-
-## 4. What you do vs what Cursor does
-
-| You (Azure) | Cursor (repo) |
+| operationId | Purpose |
 |---|---|
-| Function App + DI connection + paste OpenAPI on the agent | `compute_summary.py`, tests, OpenAPI spec, this doc |
-| API key / managed identity | Function handler stubs when we add `function_app/` |
+| `assess_with_akahu` | Read one Blob case folder, upload PDFs to Akahu Apply, retrieve its report JSON, convert to canonical rows, and return an unresolved merchant worklist. |
+| `compute_summary` | Merge Akahu's confident mappings with Agent review labels and calculate all servicing figures in Python. |
+| `render_report` | Create the lender Excel and HTML reports and return short-lived download URLs. |
 
-Do not add eight bank-specific tools. One extract operation; layout model is bank-agnostic.
+## 1. Prepare Azure and Akahu
+
+1. Deploy the Function App and create/retain a private input container such as
+   `vikas-samples`. `EXTRACT_ALLOWED_BINDERS` must include that container.
+2. Upload each assessment's PDFs into a unique folder, for example:
+
+   ```text
+   vikas-samples/case-2026-001/anz.pdf
+   vikas-samples/case-2026-001/kiwibank.pdf
+   ```
+
+3. Enable Akahu Apply API access for the organization and set the Function App
+   application setting `AKAHU_APPLY_API_KEY` securely. New Terraform apps use
+   the placeholder `REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY`; replace it in
+   **Function App → Settings → Environment variables → App settings** before
+   running an assessment. Never put the real key in Terraform variables, `.env`,
+   the OpenAPI file, prompt, Blob path, or chat.
+4. Optional settings are `AKAHU_APPLY_BASE_URL`, `AKAHU_POLL_SECONDS` (default
+   4), and `AKAHU_MAX_WAIT_SECONDS` (default 180). Akahu allows PDF uploads up
+   to 50 MB each.
+5. Publish the Function App code so these routes respond:
+
+   ```text
+   POST https://<app>.azurewebsites.net/api/assess_with_akahu
+   POST https://<app>.azurewebsites.net/api/compute_summary
+   POST https://<app>.azurewebsites.net/api/render_report
+   ```
+
+The legacy `/extract_and_normalize` route has been removed from the Function
+App. The Akahu route is the only PDF ingestion path.
+
+## 2. Configure the Foundry Agent
+
+1. Open the Foundry project and the `verify-transaction-agent` agent.
+2. Under **Tools**, add an **OpenAPI 3.0 specified tool** and provide the
+   environment-specific file `foundry/openapi-servicing-jtqnqo.json` for the
+   current `kiwi-ocr-func-jtqnqo` deployment. If you deploy another Function
+   App, regenerate this file from `foundry/openapi-servicing.json` and set
+   `servers[0].url` to that app's `/api` URL.
+3. Configure the Function App authentication connection with the
+   `x-functions-key` header. Do not use Anonymous auth for a production app.
+4. Confirm the tool contains the three operations listed above. Turn off Code
+   Interpreter so arithmetic cannot bypass `compute_summary`.
+5. Paste `foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt` into the
+   Agent instructions and save/publish the Agent version.
+
+## 3. Run an assessment
+
+In Foundry chat, send a request like:
+
+```text
+Assess the statements in binder vikas-samples, prefix case-2026-001.
+assessment_date is 2026-10-25. Return both the Excel workbook and HTML report.
+```
+
+The Agent calls `assess_with_akahu`, classifies only its returned unresolved
+worklist, sends those labels with `batch_id` to `compute_summary`, then calls
+`render_report` with `format: "both"`. The user receives both report links and
+the tool's audit counts. Never put account numbers, PDF bytes, or API keys in
+the conversation.
+
+## 4. Data and classification contract
+
+The Akahu adapter stores its output in the project's
+[`canonical-transaction.schema.json`](../schemas/canonical-transaction.schema.json)
+shape. Akahu's specific NZFCC and lending categories are mapped where the signal
+is suitable; broad categories and context-dependent rows are sent to the Agent.
+The compute function merges the saved Akahu classifications with Agent labels.
+Python remains authoritative for exclusions, frequency, monthly equivalents,
+income totals, and report figures. Do not treat an Akahu category total or
+insight as the project's servicing result.
+
+## 5. Deployment notes
+
+The OpenAPI connection and Agent instructions are configured manually in
+Foundry; Terraform does not publish the Agent version. Use the generated
+environment-specific OpenAPI file from the deployment workflow when available.
+The source OpenAPI file must never contain the Akahu key or Function key.

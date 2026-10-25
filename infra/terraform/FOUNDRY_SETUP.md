@@ -174,7 +174,7 @@ foundry_model_name          = "gpt-4o"
 
 Creates:
 - New resource group with all resources
-- Function App + Document Intelligence
+- Function App + private Blob Storage
 - AI Foundry Hub + Project + Key Vault
 - Azure OpenAI + Model Deployment
 
@@ -194,7 +194,6 @@ use_existing_backend               = true
 existing_function_app_name         = "kiwidemo-func-b923ue"
 existing_storage_account_name      = "kiwidemosab923ue"
 existing_app_insights_name         = "kiwidemo-ai-b923ue"
-existing_document_intelligence_name = "kiwidemo-di-b923ue"
 create_ai_foundry_resources        = true
 foundry_model_name                 = "gpt-4o"
 foundry_model_version              = "2024-05-13"
@@ -214,11 +213,9 @@ References existing (via data sources):
 - Storage Account (kiwidemosab923ue)
 - Application Insights (kiwidemo-ai-b923ue)
 - Function App (kiwidemo-func-b923ue)
-- Document Intelligence (kiwidemo-di-b923ue)
 
 Does NOT create:
 - Storage Account, Storage Containers
-- Document Intelligence
 - App Service Plan
 - Function App
 - Application Insights
@@ -242,7 +239,7 @@ create_ai_foundry_resources = false
 ```
 
 Creates only:
-- Function App infrastructure (Storage, Document Intelligence, App Service Plan, Function App, App Insights)
+- Function App infrastructure (Storage, App Service Plan, Function App, App Insights)
 
 **Use Case:** Testing Function App in isolation, or using existing manual Foundry setup.
 
@@ -255,7 +252,6 @@ Creates only:
 | Storage Account | `azurerm_storage_account` | Shared by Function and Foundry |
 | Key Vault | `azurerm_key_vault` | Created when Foundry enabled |
 | Application Insights | `azurerm_application_insights` | Shared by Function and Foundry |
-| Document Intelligence | `azurerm_cognitive_account` (kind=FormRecognizer) | For OCR |
 | Azure OpenAI | `azurerm_cognitive_account` (kind=OpenAI) | For AI models |
 | Model Deployment | `azurerm_cognitive_deployment` | GPT-4o, GPT-4, etc. |
 | Function App | `azurerm_linux_function_app` | Python 3.11 |
@@ -368,36 +364,27 @@ cp terraform.tfvars.example terraform.tfvars
 # Edit terraform.tfvars
 ```
 
-### Step 2: Validate
-```bash
-terraform init -backend=false
-terraform validate
-terraform fmt -check
+### Step 2: Initialize and validate
+```powershell
+.\deploy.ps1 -Action init
+.\deploy.ps1 -Action validate
 ```
 
 ### Step 3: Plan
-```bash
-terraform plan -var-file=terraform.tfvars -out=tfplan
+```powershell
+.\deploy.ps1 -Action plan
 # Review the plan output
 ```
 
-### Step 4: Apply (Caution!)
-```bash
-terraform apply tfplan
+### Step 4: Apply the full deployment
+```powershell
+.\deploy.ps1 -Action apply
 ```
 
-**DO NOT RUN AGAINST PRODUCTION.** This creates real Azure resources and incurs costs.
+This action applies infrastructure, publishes Function code, generates the environment-specific OpenAPI spec, and checks that the HTTP routes are available. Keep `unique_suffix` empty; the wrapper chooses a new suffix after destroy or resource-group deletion.
 
-### Step 5: Deploy Function Code
+### Step 5: Configure Foundry
 ```bash
-FUNC_APP_NAME=$(terraform output -raw function_app_name)
-cd ../../function_app
-func azure functionapp publish $FUNC_APP_NAME
-```
-
-### Step 6: Configure Foundry
-```bash
-cd ../infra/terraform
 ./configure-foundry.ps1
 ```
 
@@ -406,11 +393,11 @@ Or via deploy.ps1:
 .\deploy.ps1 -Action configure-foundry
 ```
 
-### Step 7: Manual Portal Steps
+### Step 6: Manual Portal Steps
 Follow the checklist from `configure-foundry.ps1` output:
 1. Open Azure AI Portal (URL from script)
 2. Create agent in project
-3. Upload OpenAPI spec
+3. Upload the generated `foundry/openapi-servicing-<suffix>.json` spec
 4. Create PROJECT CONNECTION with Function key
 5. Paste agent instructions
 6. Test the agent
@@ -502,7 +489,7 @@ curl -H "x-functions-key: $FUNC_KEY" "$API_URL/health"
 **"Key Vault name already exists"**
 - Key Vault names are globally unique
 - Change `unique_suffix` in `terraform.tfvars`
-- Or leave `unique_suffix = ""` to generate random
+- Or keep `unique_suffix = ""` and run `deploy.ps1 -Action plan`; the wrapper selects a fresh suffix after deletion
 
 **"Model not available in region"**
 - Check model availability: https://learn.microsoft.com/azure/ai-services/openai/concepts/models
@@ -517,7 +504,7 @@ curl -H "x-functions-key: $FUNC_KEY" "$API_URL/health"
 ### Runtime Errors
 
 **Function App 404 errors**
-- Deploy code: `func azure functionapp publish $FUNC_APP_NAME`
+- Deploy code: `func azure functionapp publish $FUNC_APP_NAME --python`
 - Check runtime: Should be Python 3.11
 - Check app setting: `AzureWebJobsFeatureFlags = "EnableWorkerIndexing"`
 
@@ -533,7 +520,6 @@ curl -H "x-functions-key: $FUNC_KEY" "$API_URL/health"
 Terraform state contains:
 - Storage connection strings
 - Function App keys
-- Document Intelligence keys
 - Azure OpenAI keys
 
 **DO NOT commit** `terraform.tfstate` or `terraform.tfstate.backup`.

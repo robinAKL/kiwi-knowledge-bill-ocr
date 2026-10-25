@@ -1,20 +1,21 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Vikas lender servicing tools",
+    "title": "Akahu lender servicing tools",
     "version": "0.3.2",
-    "description": "Extract NZ bank statements, compute servicing totals in code, render Excel and/or the AIA HTML lender report. The model classifies only. v0.3.2 omits part2/part3/part2_calculations/report_view from compute_summary HTTP by default (use summary_id + render_report)."
+    "description": "Primary flow: read PDFs from a private Azure Blob case folder, send them to Akahu Apply (no Document Intelligence), normalize report JSON, AI-classify only unresolved merchants, compute servicing totals in code, and render Excel/HTML."
   },
   "servers": [
     {
-      "url": "https://vikas-servicing-fn-a3cacpaqhccgc7dy.australiaeast-01.azurewebsites.net/api"
+      "url": "https://kiwi-ocr-func-jtqnqo.azurewebsites.net/api"
     }
   ],
   "paths": {
-    "/extract_and_normalize": {
+    "/assess_with_akahu": {
       "post": {
-        "operationId": "extract_and_normalize",
-        "summary": "Turn user-supplied statement files into canonical transaction rows using Document Intelligence layout. Prefer `binder`: name the storage container and the server reads the files itself. Returns a `batch_id` - hand that to compute_summary rather than copying the rows back. Does not classify or total.",
+        "operationId": "assess_with_akahu",
+        "summary": "Submit PDFs from an allowed private Blob binder folder to Akahu Apply, wait for extraction and report generation, then return a canonical batch id and only the unresolved classification worklist. This operation does not use Document Intelligence.",
+        "description": "Call once per assessment. The server reads PDF files from the configured binder/prefix, uploads them to Akahu Apply, waits for the Akahu report, retrieves every page of transactions/accounts/data-sources/insights, normalizes the data, stores the canonical batch, and returns a compact review worklist. The caller must classify every worklist merchant, then call compute_summary with batch_id and those classifications. Akahu's mapped classifications are already stored and merged by compute_summary. Do not send statement contents, account numbers, Akahu credentials, or canonical rows in chat.",
         "requestBody": {
           "required": true,
           "content": {
@@ -22,72 +23,23 @@
               "schema": {
                 "type": "object",
                 "required": [
-                  "assessment_date"
+                  "binder",
+                  "prefix"
                 ],
+                "additionalProperties": false,
                 "properties": {
-                  "assessment_date": {
-                    "type": "string",
-                    "format": "date"
-                  },
                   "binder": {
                     "type": "string",
-                    "description": "Storage container holding this applicant's statements, e.g. \"vikas-samples\". PREFERRED. The server lists and reads the container with its own credentials, so no URL or access token has to pass through the conversation. Lowercase letters, digits and single hyphens, 3-63 characters."
+                    "description": "Allowed private Blob input container, usually vikas-samples."
                   },
                   "prefix": {
                     "type": "string",
-                    "description": "Optional folder inside the binder, e.g. \"alex-taylor/2026-09\". Omit to read the whole container."
+                    "description": "Required in practice to scope the run to one case folder, e.g. case-2026-001. Never assess an entire shared binder when it contains multiple applicants. The server normalizes this to the folder boundary."
                   },
-                  "file_urls": {
-                    "type": "array",
-                    "description": "Fallback when there is no binder: statement files by https URL. Each item is a URL string or {url, filename}. Only hosts on the server's allowlist; redirects refused. Long signed URLs are easy to truncate when pasted - prefer `binder`.",
-                    "items": {
-                      "oneOf": [
-                        {
-                          "type": "string",
-                          "format": "uri",
-                          "description": "The https URL of the statement file."
-                        },
-                        {
-                          "type": "object",
-                          "required": [
-                            "url"
-                          ],
-                          "properties": {
-                            "url": {
-                              "type": "string",
-                              "format": "uri"
-                            },
-                            "filename": {
-                              "type": "string",
-                              "description": "Optional display name; otherwise taken from the URL path."
-                            }
-                          }
-                        }
-                      ]
-                    }
-                  },
-                  "include_transactions": {
-                    "type": "boolean",
-                    "description": "Scripts only. If true, the response includes the full transactions array. Agents must omit this and use batch_id + classification_worklist."
-                  },
-                  "files": {
-                    "type": "array",
-                    "description": "Statement files inline. Only for callers that already hold the bytes, such as a script.",
-                    "items": {
-                      "type": "object",
-                      "required": [
-                        "filename",
-                        "content_base64"
-                      ],
-                      "properties": {
-                        "filename": {
-                          "type": "string"
-                        },
-                        "content_base64": {
-                          "type": "string"
-                        }
-                      }
-                    }
+                  "assessment_date": {
+                    "type": "string",
+                    "format": "date",
+                    "description": "ISO date supplied by the user. If omitted, server date is used."
                   }
                 }
               }
@@ -96,89 +48,100 @@
         },
         "responses": {
           "200": {
-            "description": "Canonical transaction batch plus applicant provenance, document index, and conduct.",
+            "description": "Akahu extraction completed and canonical batch stored.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "status",
+                    "batch_id",
+                    "transaction_count",
+                    "classification_worklist",
+                    "akahu_audit"
+                  ],
                   "properties": {
-                    "batch_id": {
-                      "type": "string",
-                      "description": "Server-side id for this canonical batch. Pass it to compute_summary as `batch_id` INSTEAD of `canonical`. Null only if the batch could not be stored, in which case `batch_store_error` says why."
-                    },
                     "status": {
+                      "type": "string",
+                      "enum": [
+                        "ready_for_classification"
+                      ]
+                    },
+                    "assessment_date": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "batch_id": {
                       "type": "string"
                     },
                     "transaction_count": {
-                      "type": "integer",
-                      "description": "How many canonical rows were stored. Gate 1 uses this, not a transactions array."
-                    },
-                    "nonzero_amount_count": {
                       "type": "integer"
                     },
-                    "transactions_omitted": {
-                      "type": "boolean",
-                      "description": "true (default): rows are in batch_id only. Scripts may pass include_transactions=true to get the array."
+                    "account_count": {
+                      "type": "integer"
                     },
-                    "transactions": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      },
-                      "description": "Omitted for agents. Do NOT classify row-by-row. Classify `classification_worklist` and pass `batch_id`."
+                    "automatic_classification_count": {
+                      "type": "integer"
                     },
-                    "accounts": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "document_index": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "applicant": {
-                      "type": "object"
+                    "review_count": {
+                      "type": "integer"
                     },
                     "classification_worklist": {
                       "type": "array",
-                      "description": "CLASSIFY THIS, not `transactions`. One entry per merchant that needs a category, already excluding info rows and already collapsing repeat visits, sorted by total spend. Return one classification per entry, keyed by `merchant`.",
                       "items": {
                         "type": "object",
                         "properties": {
                           "merchant": {
                             "type": "string"
                           },
-                          "occurrences": {
+                          "direction": {
+                            "type": "string",
+                            "enum": [
+                              "inflow",
+                              "outflow",
+                              "info"
+                            ]
+                          },
+                          "transaction_count": {
                             "type": "integer"
                           },
                           "total_amount": {
                             "type": "number"
                           },
-                          "median_amount": {
-                            "type": "number"
-                          },
-                          "first_date": {
+                          "example": {
                             "type": "string"
                           },
-                          "last_date": {
+                          "akahu_nzfcc": {
                             "type": "string"
                           },
-                          "direction": {
+                          "akahu_spending_category": {
                             "type": "string"
                           },
-                          "sample_description": {
+                          "akahu_income_category": {
                             "type": "string"
                           }
                         }
                       }
+                    },
+                    "akahu_audit": {
+                      "type": "object"
+                    },
+                    "message": {
+                      "type": "string"
                     }
                   }
                 }
               }
             }
+          },
+          "422": {
+            "description": "Invalid binder/prefix, unsupported file, or Akahu reported document processing failure."
+          },
+          "502": {
+            "description": "Akahu API or report generation failed."
+          },
+          "503": {
+            "description": "Akahu report completed, but the canonical batch could not be stored."
           }
         }
       }
@@ -186,7 +149,7 @@
     "/compute_summary": {
       "post": {
         "operationId": "compute_summary",
-        "summary": "Compute Part 1-5 totals from a stored canonical batch plus model classifications. Pass `batch_id`, not `canonical`. Fortnightly uses amount * 26 / 12. Rent is always recommended living. POSREJ/info amount is 0.",
+        "summary": "Merge saved Akahu mappings and Agent review classifications, then compute Part 1-5 from the stored canonical batch. Pass batch_id, not canonical. Python owns every total.",
         "requestBody": {
           "required": true,
           "content": {
@@ -199,7 +162,7 @@
                 "properties": {
                   "batch_id": {
                     "type": "string",
-                    "description": "PREFERRED. The id returned by extract_and_normalize. The server loads that batch itself, so the rows never travel through you. A real binder's batch is hundreds of kilobytes and WILL be truncated mid-array if you try to resend it."
+                    "description": "PREFERRED. The id returned by assess_with_akahu. The server loads that canonical batch and its saved Akahu classifications; do not resend transaction rows."
                   },
                   "canonical": {
                     "type": "object",
@@ -207,11 +170,60 @@
                   },
                   "classifications": {
                     "type": "object",
-                    "description": "{assessment_date, classifications:[...]}. Each entry names either a `merchant` from classification_worklist (preferred - it covers every row of that merchant) or a `transaction_id` for a single exceptional row. A per-row entry overrides the merchant-level one."
+                    "required": [
+                      "assessment_date",
+                      "classifications"
+                    ],
+                    "properties": {
+                      "assessment_date": {
+                        "type": "string",
+                        "format": "date"
+                      },
+                      "classifications": {
+                        "type": "array",
+                        "description": "One entry per unresolved merchant and direction. An empty array is valid when the assessment worklist is empty.",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "category",
+                            "include_in_living_expenses",
+                            "confidence",
+                            "reason"
+                          ],
+                          "anyOf": [
+                            {
+                              "required": ["merchant", "direction"]
+                            },
+                            {
+                              "required": ["transaction_id"]
+                            }
+                          ],
+                          "properties": {
+                            "merchant": {"type": "string"},
+                            "direction": {"type": "string", "enum": ["inflow", "outflow"]},
+                            "transaction_id": {"type": "string"},
+                            "category": {"type": "string", "enum": ["transport", "utilities", "insurance", "food_grocery_clothing_personal_care", "recreation_entertainment", "monthly_subscriptions", "education", "kiwisaver_savings_investments", "childcare_child_support", "donations_tithings", "rent_board_paid", "medical", "extracurricular", "other", "one_off", "internal_transfer", "credit_card_repayment", "loan_repayment", "mortgage_repayment", "interest_charge", "redraw", "income_credit", "reimbursement", "salary_wages", "benefit", "child_support_received", "rental_income", "investment_income", "other_income", "business_receipts", "underwriter_manual", "unclear"]},
+                            "include_in_living_expenses": {"type": "boolean"},
+                            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                            "reason": {"type": "string", "maxLength": 400},
+                            "suggested_frequency": {"type": "string", "enum": ["weekly", "fortnightly", "monthly", "quarterly", "annual", "irregular", "one_off", "unknown"]},
+                            "insurance_type": {"type": "string", "enum": ["home_contents", "vehicle", "life_personal_risk", "medical_health", "pet", "funeral", "other_insurance"]},
+                            "utility_type": {"type": "string", "enum": ["power", "water", "gas", "internet", "phone_mobile", "other_utility"]},
+                            "income_type": {"type": "string", "enum": ["salary_wages", "benefit", "child_support_received", "rental_income", "investment_income", "other_income", "business_receipts"]},
+                            "merchant_normalized": {"type": "string", "maxLength": 80},
+                            "is_business": {"type": "string", "enum": ["yes", "no", "review"]},
+                            "business_reason": {"type": "string", "maxLength": 200},
+                            "risk_flag": {"type": "string", "enum": ["gambling", "payday_high_cost_lending", "bnpl_arrears"]}
+                          },
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "description": "{assessment_date, classifications:[...]}. Each entry names either a `merchant` from classification_worklist plus its `direction` (inflow/outflow), or a `transaction_id` for a single exceptional row. Merchant plus direction covers unresolved rows in that direction. Saved Akahu transaction mappings remain in force unless an explicit transaction_id correction is supplied."
                   },
                   "merge_classifications": {
                     "type": "boolean",
-                    "description": "Set true on a repair pass. The server keeps the classifications it has already been given for this batch_id and merges in what you send now, so send ONLY the merchants you just worked out - not the ones you decided earlier. Resending the whole set on every retry is what exhausts your context window on a real binder. Last write wins, so correcting an entry means sending that one entry again. Requires batch_id."
+                    "description": "Set true on every classification chunk for an Akahu batch. The server saves and merges the Agent's decisions by batch_id, so send only the new or corrected merchants in each call. Last write wins. Requires batch_id."
                   },
                   "include_report_view": {
                     "type": "boolean",
@@ -312,7 +324,11 @@
                   },
                   "format": {
                     "type": "string",
-                    "enum": ["xlsx", "html", "both"],
+                    "enum": [
+                      "xlsx",
+                      "html",
+                      "both"
+                    ],
                     "description": "xlsx (default, existing callers) returns the workbook. html returns the filled AIA lender report. both publishes both; top-level download_url stays the xlsx and html_download_url is the HTML."
                   },
                   "include_base64": {
@@ -351,7 +367,10 @@
                     },
                     "format": {
                       "type": "string",
-                      "enum": ["xlsx", "html"]
+                      "enum": [
+                        "xlsx",
+                        "html"
+                      ]
                     },
                     "html_filename": {
                       "type": "string",

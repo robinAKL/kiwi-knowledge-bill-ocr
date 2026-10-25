@@ -1,5 +1,5 @@
 variable "subscription_id" {
-  description = "Azure subscription ID. If empty, deploy.ps1 exports ARM_SUBSCRIPTION_ID from az account show."
+  description = "Azure subscription ID. Required for a direct terraform plan/apply - azurerm 4.x does not fall back to the Azure CLI's active subscription. If empty, deploy.ps1 exports ARM_SUBSCRIPTION_ID from az account show instead."
   type        = string
   default     = ""
 }
@@ -16,7 +16,7 @@ variable "project_name" {
 }
 
 variable "unique_suffix" {
-  description = "Unique suffix for resource names. If empty, a random 6-character suffix is generated"
+  description = "Unique suffix for resource names. deploy.ps1 supplies and persists a stack suffix; direct Terraform use generates a random 6-character suffix when empty."
   type        = string
   default     = ""
 
@@ -87,12 +87,6 @@ variable "existing_app_insights_name" {
   default     = ""
 }
 
-variable "existing_document_intelligence_name" {
-  description = "Name of existing Document Intelligence account (optional). Specify when use_existing_backend=true if needed for reference."
-  type        = string
-  default     = ""
-}
-
 variable "existing_app_service_plan_name" {
   description = "Name of existing App Service Plan (optional). Specify when use_existing_backend=true if needed for reference."
   type        = string
@@ -149,21 +143,6 @@ variable "batches_container_override" {
 }
 
 # ===========================
-# Document Intelligence
-# ===========================
-
-variable "document_intelligence_sku" {
-  description = "Document Intelligence SKU"
-  type        = string
-  default     = "S0"
-
-  validation {
-    condition     = contains(["F0", "S0"], var.document_intelligence_sku)
-    error_message = "SKU must be F0 (free) or S0 (standard)"
-  }
-}
-
-# ===========================
 # App Service Plan
 # ===========================
 
@@ -181,12 +160,6 @@ variable "app_service_plan_sku" {
 # ===========================
 # Function App Settings
 # ===========================
-
-variable "use_managed_identity" {
-  description = "Use managed identity for Document Intelligence access instead of API key"
-  type        = bool
-  default     = false
-}
 
 # ===========================
 # Observability (optional)

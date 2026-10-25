@@ -5,11 +5,11 @@
 # kiwi-knowledge-bill-ocr
 
 **Turn New Zealand bank statements into a lender-ready servicing assessment.**
-OCR the statements, let a model *classify* every transaction, let *code* compute every total, and get back an Excel / Markdown report an underwriter can sign off.
+Send PDFs from private Azure Blob storage to Akahu Apply, let AI review ambiguous transactions, let code compute every total, and produce Excel / HTML reports for an underwriter.
 
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![Azure Functions](https://img.shields.io/badge/Azure-Functions-0062AD?logo=azurefunctions&logoColor=white)
-![Document Intelligence](https://img.shields.io/badge/Azure-Document%20Intelligence-0078D4)
+![Akahu Apply](https://img.shields.io/badge/Bank%20data-Akahu%20Apply-536DFE)
 ![AI Foundry](https://img.shields.io/badge/Azure-AI%20Foundry-5E5ADB)
 ![Synthetic data only](https://img.shields.io/badge/data-synthetic%20only-2EA44F)
 
@@ -43,21 +43,21 @@ Every number an underwriter reads was produced by Python and covered by a test. 
 
 ```mermaid
 flowchart LR
-    PDF([Statement PDFs<br/>or images]) --> X
+    PDF([Statement PDFs in private Azure Blob<br/>one case folder per assessment]) --> X
     subgraph Azure Function App
-        X["extract_and_normalize<br/>Document Intelligence<br/>prebuilt-layout"]
+        X["assess_with_akahu<br/>Akahu Apply + canonical adapter"]
         C["compute_summary<br/>pure Python"]
         R["render_report<br/>openpyxl"]
     end
-    X --> ROWS[(Canonical<br/>transactions)]
-    ROWS --> AG{{"AI Foundry agent<br/>classifies each row"}}
-    AG --> LAB[(Classification<br/>JSON)]
+    X --> ROWS[(Canonical transactions<br/>+ confident Akahu mappings)]
+    ROWS --> AG{{"AI Foundry agent<br/>reviews unresolved merchants"}}
+    AG --> LAB[(Review classifications<br/>JSON)]
     ROWS --> C
     LAB --> C
     C --> SUM[(Part 1–4<br/>figures)]
     SUM --> R
     AG -. Part 5 commentary .-> R
-    R --> XLSX([lender-assessment.xlsx<br/>+ Markdown])
+    R --> XLSX([lender-assessment.xlsx<br/>+ HTML report])
 ```
 
 ```mermaid
@@ -66,18 +66,19 @@ sequenceDiagram
     participant U as Assessor
     participant A as Foundry agent
     participant F as Function App
-    participant DI as Document Intelligence
+    participant AK as Akahu Apply
 
-    U->>A: attach statements, ask for an assessment
-    A->>F: extract_and_normalize(files)
-    F->>DI: prebuilt-layout
-    DI-->>F: tables & lines
-    F-->>A: canonical transaction rows
-    A->>A: classify every row (taxonomy, schema-validated)
-    A->>F: compute_summary(rows, classifications)
+    U->>F: upload PDFs to Blob case folder
+    U->>A: name binder/prefix and request assessment
+    A->>F: assess_with_akahu(binder, prefix, assessment_date)
+    F->>AK: create application, upload PDFs, create report
+    AK-->>F: report JSON (accounts, transactions, categories)
+    F-->>A: batch_id + unresolved classification_worklist
+    A->>A: classify unresolved merchants only
+    A->>F: compute_summary(batch_id, classifications)
     F-->>A: Part 1–4 numbers (code-computed)
     A->>F: render_report(summary + Part 5 commentary)
-    F-->>U: lender-assessment.xlsx
+    F-->>U: Excel + HTML download URLs
 ```
 
 ## The report
@@ -108,9 +109,9 @@ Three routes on the Function App (`host.json` route prefix `api`), described for
 
 | Route | Does |
 |---|---|
-| `POST /api/extract_and_normalize` | Document Intelligence `prebuilt-layout` → canonical transaction rows ([schema](schemas/canonical-transaction.schema.json)) |
+| `POST /api/assess_with_akahu` | Read one case folder from Blob → Akahu Apply → canonical rows and unresolved classification worklist. Primary path; no Document Intelligence. |
 | `POST /api/compute_summary` | Exclusions, frequency detection, monthly equivalents, conduct counts, Part 1 / 3 / 4 figures |
-| `POST /api/render_report` | Fills the lender-assessment template and returns the `.xlsx` |
+| `POST /api/render_report` | Fills the lender-assessment template and returns the `.xlsx` and `.html` links (`format=both`) |
 
 ## Repository layout
 
@@ -126,15 +127,20 @@ Three routes on the Function App (`host.json` route prefix `api`), described for
 
 ## Deploy
 
-1. Create an **Azure Function App** (Python 3.11+) in the same region as your AI Foundry project, and an **Azure AI Document Intelligence** resource. Grant the Function App access to it (key or managed identity with *Cognitive Services User*).
+1. Create an **Azure Function App** (Python 3.11+) and a private Azure Blob input container. Akahu Apply API access must be enabled for your organisation.
 2. Publish the functions:
 
    ```bash
    cd function_app
-   func azure functionapp publish <your-function-app-name>
+   func azure functionapp publish <your-function-app-name> --python
    ```
 
-3. Set app settings — Document Intelligence endpoint/key, storage connection, and the container allow-list — in the Function App configuration. Nothing secret is committed.
+   `--python` is not optional: `local.settings.json` is gitignored, so `func` has no
+   `FUNCTIONS_WORKER_RUNTIME` to read and bails out with *"Can't determine project
+   language from files"*. The flag also implies a remote build, so a local Python
+   newer than 3.11 is only a warning.
+
+3. In Azure Portal, open **Function App → Settings → Environment variables → App settings**. Set `AKAHU_APPLY_API_KEY` to your Akahu Apply API key. New Terraform apps start with the placeholder `REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY`; replace it before the first assessment. The app also needs `STATEMENTS_STORAGE_CONNECTION_STRING` and `EXTRACT_ALLOWED_BINDERS`. Never put the real API key in `terraform.tfvars`, `.env`, source code, or OpenAPI JSON. Akahu direct PDF upload supports files up to 50 MB each.
 4. In **AI Foundry**, create an agent, paste [`foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt`](foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt) into its instructions, and attach the OpenAPI tool from `foundry/openapi-servicing.json`. Step-by-step: [`foundry/HOW_TO_HANG_TOOLS.md`](foundry/HOW_TO_HANG_TOOLS.md).
 
 ## Tests
