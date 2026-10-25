@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -24,7 +25,7 @@ from extract_normalize import ExtractionError, normalize_merchant, read_binder
 AKAHU_BASE_URL = os.environ.get("AKAHU_APPLY_BASE_URL", "https://api.apply.akahu.nz/v1").rstrip("/")
 MAX_PDF_BYTES = 50 * 1024 * 1024
 POLL_SECONDS = max(2, int(os.environ.get("AKAHU_POLL_SECONDS", "4")))
-MAX_WAIT_SECONDS = max(30, int(os.environ.get("AKAHU_MAX_WAIT_SECONDS", "180")))
+MAX_WAIT_SECONDS = max(30, int(os.environ.get("AKAHU_MAX_WAIT_SECONDS", "45")))
 
 
 class AkahuError(ExtractionError):
@@ -33,6 +34,18 @@ class AkahuError(ExtractionError):
 
 class AkahuInputError(ExtractionError):
     """Invalid caller input or unsupported Blob file."""
+
+
+class AkahuPendingError(AkahuError):
+    """Akahu is still processing; retain its IDs so the caller can resume."""
+
+    def __init__(self, application_id: str, report_id: str | None = None):
+        self.application_id = application_id
+        self.report_id = report_id
+        detail = f"Akahu is still processing application {application_id}"
+        if report_id:
+            detail += f" (report {report_id})"
+        super().__init__(detail)
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -440,45 +453,59 @@ def _convert_report(accounts: list[dict], transactions: list[dict], data_sources
     return canonical, classifications, {"mapped_ids": mapped_ids, "field_gaps": missing_fields}
 
 
-def run_akahu_assessment(binder: str, prefix: str | None, assessment_date: str) -> dict:
-    """Upload one binder folder to Akahu Apply and return its canonical report data."""
+def run_akahu_assessment(
+    binder: str | None,
+    prefix: str | None,
+    assessment_date: str,
+    application_id: str | None = None,
+    report_id: str | None = None,
+) -> dict:
+    """Upload a binder folder, or resume polling an existing Akahu application."""
     try:
         date.fromisoformat(assessment_date)
     except (TypeError, ValueError):
         raise AkahuInputError("assessment_date must be an ISO date (YYYY-MM-DD)")
-    clean_prefix = str(prefix or "").strip().strip("/")
-    segments = clean_prefix.split("/")
-    if not clean_prefix or any(segment in {"", ".", ".."} for segment in segments):
-        raise AkahuInputError("prefix must name a case folder inside the Blob container")
-    # A trailing slash makes this a folder boundary: `case-7/` cannot also
-    # select blobs whose names merely begin with `case-7-old`.
-    files = read_binder(binder, clean_prefix + "/")
-    if not files:
-        raise AkahuInputError("The Blob case folder contains no PDF statements")
-    for filename, content in files:
-        if not filename.lower().endswith(".pdf"):
-            raise AkahuInputError(f"Akahu Apply direct upload accepts PDF only; unsupported file: {filename}")
-        if len(content) > MAX_PDF_BYTES:
-            raise AkahuInputError(f"{filename} is larger than Akahu's 50 MB per-PDF limit")
-
-    reference = f"kiwi-servicing-{int(time.time())}-{os.urandom(4).hex()}"
-    application = _request("/applications", method="POST", payload={"reference": reference})
-    app_id = (application or {}).get("_id") if isinstance(application, dict) else None
-    if not app_id:
-        raise AkahuError("Akahu created no application id")
-
+    resuming = bool(application_id)
     document_ids = []
-    for filename, content in files:
-        created = _request(f"/applications/{app_id}/documents", method="POST", payload={"name": filename})
-        document_id = (created or {}).get("_id") if isinstance(created, dict) else None
-        upload_url = (created or {}).get("upload_url") if isinstance(created, dict) else None
-        if not document_id or not upload_url:
-            raise AkahuError(f"Akahu did not return an upload URL for {filename}")
-        # Akahu returns a one-use, expiring upload URL; keep it in memory only.
-        if urllib.parse.urlsplit(str(upload_url)).scheme != "https":
-            raise AkahuError(f"Akahu returned a non-HTTPS upload URL for {filename}")
-        _request(str(upload_url), method="PUT", data=content, content_type="application/pdf")
-        document_ids.append(document_id)
+    if resuming:
+        if not re.fullmatch(r"application_[a-z0-9]{24,27}", str(application_id)):
+            raise AkahuInputError("application_id is not a valid Akahu Apply application id")
+        app_id = str(application_id)
+        if report_id and not re.fullmatch(r"report_[a-z0-9]{24,27}", str(report_id)):
+            raise AkahuInputError("report_id is not a valid Akahu Apply report id")
+    else:
+        clean_prefix = str(prefix or "").strip().strip("/")
+        segments = clean_prefix.split("/")
+        if not binder or not clean_prefix or any(segment in {"", ".", ".."} for segment in segments):
+            raise AkahuInputError("binder and prefix must identify a case folder inside Blob storage")
+        # A trailing slash makes this a folder boundary: `case-7/` cannot also
+        # select blobs whose names merely begin with `case-7-old`.
+        files = read_binder(str(binder), clean_prefix + "/")
+        if not files:
+            raise AkahuInputError("The Blob case folder contains no PDF statements")
+        for filename, content in files:
+            if not filename.lower().endswith(".pdf"):
+                raise AkahuInputError(f"Akahu Apply direct upload accepts PDF only; unsupported file: {filename}")
+            if len(content) > MAX_PDF_BYTES:
+                raise AkahuInputError(f"{filename} is larger than Akahu's 50 MB per-PDF limit")
+
+        reference = f"kiwi-servicing-{int(time.time())}-{os.urandom(4).hex()}"
+        application = _request("/applications", method="POST", payload={"reference": reference})
+        app_id = (application or {}).get("_id") if isinstance(application, dict) else None
+        if not app_id:
+            raise AkahuError("Akahu created no application id")
+
+        for filename, content in files:
+            created = _request(f"/applications/{app_id}/documents", method="POST", payload={"name": filename})
+            document_id = (created or {}).get("_id") if isinstance(created, dict) else None
+            upload_url = (created or {}).get("upload_url") if isinstance(created, dict) else None
+            if not document_id or not upload_url:
+                raise AkahuError(f"Akahu did not return an upload URL for {filename}")
+            # Akahu returns a one-use, expiring upload URL; keep it in memory only.
+            if urllib.parse.urlsplit(str(upload_url)).scheme != "https":
+                raise AkahuError(f"Akahu returned a non-HTTPS upload URL for {filename}")
+            _request(str(upload_url), method="PUT", data=content, content_type="application/pdf")
+            document_ids.append(document_id)
 
     deadline = time.monotonic() + MAX_WAIT_SECONDS
     resources = []
@@ -488,21 +515,25 @@ def run_akahu_assessment(binder: str, prefix: str | None, assessment_date: str) 
             break
         time.sleep(POLL_SECONDS)
     else:
-        raise AkahuError(f"Akahu is still processing application {app_id}; retry assessment status with this application id")
+        raise AkahuPendingError(app_id)
 
     failures = [row for row in resources if str(row.get("status") or "").lower() == "failed"]
     if failures:
         reasons = [str(row.get("failure_reason") or "document processing failed") for row in failures]
         raise AkahuError("Akahu failed to process one or more PDFs: " + "; ".join(reasons)[:1200])
     documents = _list_all(f"/applications/{app_id}/documents")
-    processed_docs = [row for row in documents if row.get("_id") in set(document_ids)]
+    processed_docs = [row for row in documents if not document_ids or row.get("_id") in set(document_ids)]
     if document_ids and len(processed_docs) < len(document_ids):
         raise AkahuError(f"Akahu resource list contains {len(processed_docs)} of {len(document_ids)} uploaded documents")
 
-    report = _request(f"/applications/{app_id}/reports", method="POST", payload={})
-    report_id = (report or {}).get("_id") if isinstance(report, dict) else None
-    if not report_id:
-        raise AkahuError("Akahu did not return a report id")
+    if report_id:
+        report = _request(f"/applications/{app_id}/reports/{report_id}")
+    else:
+        report = _request(f"/applications/{app_id}/reports", method="POST", payload={})
+        report_id = (report or {}).get("_id") if isinstance(report, dict) else None
+        if not report_id:
+            raise AkahuError("Akahu did not return a report id")
+    deadline = time.monotonic() + MAX_WAIT_SECONDS
     while time.monotonic() < deadline:
         report = _request(f"/applications/{app_id}/reports/{report_id}")
         status = str((report or {}).get("status") or "").lower()
@@ -512,7 +543,7 @@ def run_akahu_assessment(binder: str, prefix: str | None, assessment_date: str) 
             raise AkahuError("Akahu report failed: " + str((report or {}).get("failure_reason") or "no failure reason supplied"))
         time.sleep(POLL_SECONDS)
     else:
-        raise AkahuError(f"Akahu is still generating report {report_id} for application {app_id}")
+        raise AkahuPendingError(app_id, report_id)
 
     base = f"/applications/{app_id}/reports/{report_id}"
     transactions = _list_all(f"{base}/transactions")
@@ -536,7 +567,7 @@ def run_akahu_assessment(binder: str, prefix: str | None, assessment_date: str) 
         "application_id": app_id,
         "report_id": report_id,
         "resource_count": len(resources),
-        "document_count": len(document_ids),
+        "document_count": len(document_ids) if document_ids else len(processed_docs),
         "account_count": len(accounts),
         "insight_count": len(insights),
         "archived": archive_error is None,

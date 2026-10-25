@@ -27,7 +27,12 @@ from extract_normalize import (  # noqa: E402
 )
 from render_html import build_report_artifacts  # noqa: E402
 from render_report import build_workbook  # noqa: E402
-from akahu_apply import AkahuError, AkahuInputError, run_akahu_assessment  # noqa: E402
+from akahu_apply import (  # noqa: E402
+    AkahuError,
+    AkahuInputError,
+    AkahuPendingError,
+    run_akahu_assessment,
+)
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
 
@@ -70,9 +75,17 @@ def assess_with_akahu(req: func.HttpRequest) -> func.HttpResponse:
         binder = body.get("binder")
         prefix = body.get("prefix")
         assessment_date = body.get("assessment_date") or _nz_today()
-        if not binder or not prefix:
+        application_id = body.get("application_id")
+        report_id = body.get("report_id")
+        if not application_id and (not binder or not prefix):
             return _err("binder and a case-specific prefix are required; refusing to scan an entire shared container")
-        batch = run_akahu_assessment(str(binder), str(prefix) if prefix else None, str(assessment_date))
+        batch = run_akahu_assessment(
+            str(binder) if binder else None,
+            str(prefix) if prefix else None,
+            str(assessment_date),
+            application_id=str(application_id) if application_id else None,
+            report_id=str(report_id) if report_id else None,
+        )
         worklist = batch.pop("classification_worklist", [])
         automatic = batch.get("akahu_classifications") or []
         audit = batch.get("akahu_audit") or {}
@@ -92,6 +105,14 @@ def assess_with_akahu(req: func.HttpRequest) -> func.HttpResponse:
             "akahu_audit": audit,
             "message": "Akahu data is normalized. Classify the review worklist, then call compute_summary with batch_id; saved Akahu classifications are merged automatically.",
         })
+    except AkahuPendingError as exc:
+        return _ok({
+            "status": "processing",
+            "assessment_date": assessment_date,
+            "application_id": exc.application_id,
+            "report_id": exc.report_id,
+            "message": "Akahu is still processing this assessment. Call assess_with_akahu again with the same assessment_date and application_id; include report_id when returned. Do not upload the PDFs again or start a new application.",
+        }, status=202)
     except AkahuInputError as exc:
         return _err(str(exc), status=422)
     except AkahuError as exc:

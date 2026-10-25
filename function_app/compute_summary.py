@@ -1173,6 +1173,20 @@ def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) 
                 classified = True
                 source = "memory" if chosen is remembered else "pattern"
                 reason = str(chosen.get("reason") or reason)
+        # Akahu's Peer to peer signal is not enough to override a positive
+        # Agent classification (for example, business_receipts). When the
+        # Agent and merchant memory still leave the row unclear, treat it as
+        # a transfer so it is not counted as income or living spend.
+        if (
+            category == "unclear"
+            and str(txn.get("akahu_nzfcc") or "").strip().casefold() == "peer to peer"
+        ):
+            category = "internal_transfer"
+            include = False
+            business_flag = "no"
+            classified = True
+            source = "akahu_peer_to_peer"
+            reason = "Akahu NZFCC Peer to peer; unresolved by Agent, treated as internal transfer"
         # Person-name outflows are internal transfers, including when the model
         # left them unclear or called them grocery. Rent the model already
         # named stays rent: `RENT A. LANDLORD` is a person and a living expense.
