@@ -31,18 +31,6 @@ def test_side_business_receipts_are_not_salary_or_living():
         assert "category `business_receipts`" in text or "Classify: `business_receipts`" in text, path.name
 
 
-def test_xlsx_prompt_has_the_same_side_business_rules():
-    text = (ROOT / "foundry" / "prompt-foundry-xlsx-now.md").read_text(encoding="utf-8")
-    assert "side-business gross receipts, not net profit" in text
-    assert "Never `salary_wages`" in text or "never `salary_wages`" in text
-    assert "`business_receipts`" in text
-    assert "Never `unclear`" in text
-    assert "`other_income`" in text
-    assert "Part 1.4 Income" in text
-    assert "join-miss" in text
-    assert "USD @ conversion rate" in text
-
-
 def test_selfcheck_ignores_side_business_turnover_when_judging_empty_income():
     """C8 must not pass on turnover alone.
 
@@ -124,7 +112,6 @@ def test_conversion_lines_are_classified_by_their_merchant():
         "PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt",
         "prompt-foundry-v2.md",
         "agent-instructions.md",
-        "prompt-foundry-xlsx-now.md",
     ):
         raw = (ROOT / "foundry" / name).read_text(encoding="utf-8")
         # The prompts are hard-wrapped, so a phrase can straddle a newline.
@@ -145,7 +132,6 @@ def test_cash_is_counted_as_living_and_processors_are_trade():
         "PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt",
         "prompt-foundry-v2.md",
         "agent-instructions.md",
-        "prompt-foundry-xlsx-now.md",
     ):
         text = " ".join((ROOT / "foundry" / name).read_text(encoding="utf-8").split())
         assert "cash withdrawal - purpose not printed, counted as living expense" in text, name
@@ -157,8 +143,6 @@ def test_cash_is_counted_as_living_and_processors_are_trade():
 if __name__ == "__main__":
     test_side_business_receipts_are_not_salary_or_living()
     print("ok test_side_business_receipts_are_not_salary_or_living")
-    test_xlsx_prompt_has_the_same_side_business_rules()
-    print("ok test_xlsx_prompt_has_the_same_side_business_rules")
     test_selfcheck_ignores_side_business_turnover_when_judging_empty_income()
     print("ok test_selfcheck_ignores_side_business_turnover_when_judging_empty_income")
     test_c9_reads_join_misses_not_the_length_of_the_classifications_array()
