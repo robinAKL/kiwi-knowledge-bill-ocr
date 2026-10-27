@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "https://kiwi-ocr-func-jtqnqo.azurewebsites.net/api"
+      "url": "https://REPLACE-WITH-FUNCTION-APP-NAME.azurewebsites.net/api"
     }
   ],
   "paths": {

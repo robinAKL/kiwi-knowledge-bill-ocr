@@ -108,7 +108,7 @@ check(
     str(rr_props.get("format", {}).get("enum")),
 )
 
-print("\n== the server URL is the live Function App ==")
+print("\n== the server URL is a well-formed https endpoint ==")
 url = spec["servers"][0]["url"]
 check("https", url.startswith("https://"), url)
 check("no trailing slash", not url.endswith("/"), url)
