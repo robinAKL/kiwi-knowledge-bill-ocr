@@ -26,6 +26,7 @@ AKAHU_BASE_URL = os.environ.get("AKAHU_APPLY_BASE_URL", "https://api.apply.akahu
 MAX_PDF_BYTES = 50 * 1024 * 1024
 POLL_SECONDS = max(2, int(os.environ.get("AKAHU_POLL_SECONDS", "4")))
 MAX_WAIT_SECONDS = max(30, int(os.environ.get("AKAHU_MAX_WAIT_SECONDS", "45")))
+RESUME_DELAY_SECONDS = 20
 
 
 class AkahuError(ExtractionError):
@@ -469,10 +470,17 @@ def run_akahu_assessment(
     document_ids = []
     if resuming:
         if not re.fullmatch(r"application_[a-z0-9]{24,27}", str(application_id)):
-            raise AkahuInputError("application_id is not a valid Akahu Apply application id")
+            raise AkahuInputError(
+                "application_id must match Akahu's format application_[a-z0-9]{24,27}; "
+                "copy the exact id from the original assess_with_akahu tool output"
+            )
         app_id = str(application_id)
         if report_id and not re.fullmatch(r"report_[a-z0-9]{24,27}", str(report_id)):
             raise AkahuInputError("report_id is not a valid Akahu Apply report id")
+        # Keep resumed status checks at least 20 seconds apart from the
+        # preceding pending response. The previous invocation returns pending
+        # only after its internal Akahu polling window has elapsed.
+        time.sleep(RESUME_DELAY_SECONDS)
     else:
         clean_prefix = str(prefix or "").strip().strip("/")
         segments = clean_prefix.split("/")

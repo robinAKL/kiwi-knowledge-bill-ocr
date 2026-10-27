@@ -14,34 +14,40 @@
     "/assess_with_akahu": {
       "post": {
         "operationId": "assess_with_akahu",
-        "summary": "Submit PDFs from an allowed private Blob binder folder to Akahu Apply, wait for extraction and report generation, then return a canonical batch id and only the unresolved classification worklist. This operation does not use Document Intelligence.",
-        "description": "Call once per assessment. The server reads PDF files from the configured binder/prefix, uploads them to Akahu Apply, waits for the Akahu report, retrieves every page of transactions/accounts/data-sources/insights, normalizes the data, stores the canonical batch, and returns a compact review worklist. The caller must classify every worklist merchant, then call compute_summary with batch_id and those classifications. Akahu's mapped classifications are already stored and merged by compute_summary. Do not send statement contents, account numbers, Akahu credentials, or canonical rows in chat.",
+        "summary": "Upload PDFs once or resume an existing Akahu application; return a canonical batch id and unresolved classification worklist when complete.",
+        "description": "Start a new assessment with binder, prefix, and assessment_date, or resume a processing assessment with application_id, the same assessment_date, and report_id when returned. Resume calls wait 20 seconds before checking Akahu and never upload PDFs again. When complete, retrieve all report JSON pages, normalize and store the batch, then return the classification worklist. Never send statement contents, account numbers, credentials, or canonical rows in chat.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "binder",
-                  "prefix"
-                ],
                 "additionalProperties": false,
                 "properties": {
                   "binder": {
                     "type": "string",
-                    "description": "Allowed private Blob input container, usually vikas-samples."
+                    "description": "Required for a new assessment only; omit when resuming by application_id."
                   },
                   "prefix": {
                     "type": "string",
-                    "description": "Required in practice to scope the run to one case folder, e.g. case-2026-001. Never assess an entire shared binder when it contains multiple applicants. The server normalizes this to the folder boundary."
+                    "description": "Required for a new assessment only; case-specific Blob folder. Omit when resuming by application_id."
                   },
                   "assessment_date": {
                     "type": "string",
                     "format": "date",
-                    "description": "ISO date supplied by the user. If omitted, server date is used."
+                    "description": "Use the same ISO date for initial and resume calls; defaults to today only when omitted."
+                  },
+                  "application_id": {
+                    "type": "string",
+                    "description": "Copy verbatim from the previous tool JSON when resuming. Akahu requires 24–27 lowercase-alphanumeric characters after application_. If unavailable or malformed, retrieve the original tool output; do not start a new application.",
+                    "pattern": "^application_[a-z0-9]{24,27}$"
+                  },
+                  "report_id": {
+                    "type": "string",
+                    "description": "Optional report id returned with status processing. Include it to resume polling an already-created report."
                   }
-                }
+                },
+                "description": "New assessment: provide binder, case-specific prefix, and assessment_date. Resume a processing assessment: provide application_id and the same assessment_date, plus report_id when returned; omit binder and prefix. The Function validates the applicable fields for each mode."
               }
             }
           }
@@ -134,6 +140,43 @@
               }
             }
           },
+          "202": {
+            "description": "Akahu is still processing. Resume the same assessment after the Function waits 20 seconds, passing application_id and assessment_date; include report_id if present. Omit binder/prefix and do not start another upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "assessment_date",
+                    "application_id",
+                    "message"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "processing"
+                      ]
+                    },
+                    "assessment_date": {
+                      "type": "string",
+                      "format": "date"
+                    },
+                    "application_id": {
+                      "type": "string"
+                    },
+                    "report_id": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "422": {
             "description": "Invalid binder/prefix, unsupported file, or Akahu reported document processing failure."
           },
@@ -192,28 +235,152 @@
                           ],
                           "anyOf": [
                             {
-                              "required": ["merchant", "direction"]
+                              "required": [
+                                "merchant",
+                                "direction"
+                              ]
                             },
                             {
-                              "required": ["transaction_id"]
+                              "required": [
+                                "transaction_id"
+                              ]
                             }
                           ],
                           "properties": {
-                            "merchant": {"type": "string"},
-                            "direction": {"type": "string", "enum": ["inflow", "outflow"]},
-                            "transaction_id": {"type": "string"},
-                            "category": {"type": "string", "enum": ["transport", "utilities", "insurance", "food_grocery_clothing_personal_care", "recreation_entertainment", "monthly_subscriptions", "education", "kiwisaver_savings_investments", "childcare_child_support", "donations_tithings", "rent_board_paid", "medical", "extracurricular", "other", "one_off", "internal_transfer", "credit_card_repayment", "loan_repayment", "mortgage_repayment", "interest_charge", "redraw", "income_credit", "reimbursement", "salary_wages", "benefit", "child_support_received", "rental_income", "investment_income", "other_income", "business_receipts", "underwriter_manual", "unclear"]},
-                            "include_in_living_expenses": {"type": "boolean"},
-                            "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-                            "reason": {"type": "string", "maxLength": 400},
-                            "suggested_frequency": {"type": "string", "enum": ["weekly", "fortnightly", "monthly", "quarterly", "annual", "irregular", "one_off", "unknown"]},
-                            "insurance_type": {"type": "string", "enum": ["home_contents", "vehicle", "life_personal_risk", "medical_health", "pet", "funeral", "other_insurance"]},
-                            "utility_type": {"type": "string", "enum": ["power", "water", "gas", "internet", "phone_mobile", "other_utility"]},
-                            "income_type": {"type": "string", "enum": ["salary_wages", "benefit", "child_support_received", "rental_income", "investment_income", "other_income", "business_receipts"]},
-                            "merchant_normalized": {"type": "string", "maxLength": 80},
-                            "is_business": {"type": "string", "enum": ["yes", "no", "review"]},
-                            "business_reason": {"type": "string", "maxLength": 200},
-                            "risk_flag": {"type": "string", "enum": ["gambling", "payday_high_cost_lending", "bnpl_arrears"]}
+                            "merchant": {
+                              "type": "string"
+                            },
+                            "direction": {
+                              "type": "string",
+                              "enum": [
+                                "inflow",
+                                "outflow"
+                              ]
+                            },
+                            "transaction_id": {
+                              "type": "string"
+                            },
+                            "category": {
+                              "type": "string",
+                              "enum": [
+                                "transport",
+                                "utilities",
+                                "insurance",
+                                "food_grocery_clothing_personal_care",
+                                "recreation_entertainment",
+                                "monthly_subscriptions",
+                                "education",
+                                "kiwisaver_savings_investments",
+                                "childcare_child_support",
+                                "donations_tithings",
+                                "rent_board_paid",
+                                "medical",
+                                "extracurricular",
+                                "other",
+                                "one_off",
+                                "internal_transfer",
+                                "credit_card_repayment",
+                                "loan_repayment",
+                                "mortgage_repayment",
+                                "interest_charge",
+                                "redraw",
+                                "income_credit",
+                                "reimbursement",
+                                "salary_wages",
+                                "benefit",
+                                "child_support_received",
+                                "rental_income",
+                                "investment_income",
+                                "other_income",
+                                "business_receipts",
+                                "underwriter_manual",
+                                "unclear"
+                              ]
+                            },
+                            "include_in_living_expenses": {
+                              "type": "boolean"
+                            },
+                            "confidence": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "reason": {
+                              "type": "string",
+                              "maxLength": 400
+                            },
+                            "suggested_frequency": {
+                              "type": "string",
+                              "enum": [
+                                "weekly",
+                                "fortnightly",
+                                "monthly",
+                                "quarterly",
+                                "annual",
+                                "irregular",
+                                "one_off",
+                                "unknown"
+                              ]
+                            },
+                            "insurance_type": {
+                              "type": "string",
+                              "enum": [
+                                "home_contents",
+                                "vehicle",
+                                "life_personal_risk",
+                                "medical_health",
+                                "pet",
+                                "funeral",
+                                "other_insurance"
+                              ]
+                            },
+                            "utility_type": {
+                              "type": "string",
+                              "enum": [
+                                "power",
+                                "water",
+                                "gas",
+                                "internet",
+                                "phone_mobile",
+                                "other_utility"
+                              ]
+                            },
+                            "income_type": {
+                              "type": "string",
+                              "enum": [
+                                "salary_wages",
+                                "benefit",
+                                "child_support_received",
+                                "rental_income",
+                                "investment_income",
+                                "other_income",
+                                "business_receipts"
+                              ]
+                            },
+                            "merchant_normalized": {
+                              "type": "string",
+                              "maxLength": 80
+                            },
+                            "is_business": {
+                              "type": "string",
+                              "enum": [
+                                "yes",
+                                "no",
+                                "review"
+                              ]
+                            },
+                            "business_reason": {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            "risk_flag": {
+                              "type": "string",
+                              "enum": [
+                                "gambling",
+                                "payday_high_cost_lending",
+                                "bnpl_arrears"
+                              ]
+                            }
                           },
                           "additionalProperties": false
                         }
