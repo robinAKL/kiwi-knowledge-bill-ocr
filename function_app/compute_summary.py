@@ -1853,6 +1853,29 @@ def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) 
                 "requires_signoff": True,
             }
         )
+    # The payer-name rule books person-name outflows as internal transfers,
+    # which drops them out of "Unclear by direction" and out of living
+    # expenses with no other trace: part2 leaves needs_review False and the
+    # worklist never sees them. Say how much it removed, because a recurring
+    # payment to a person can be rent, board or child support.
+    payer_out = [
+        r for r in joined
+        if r["category"] == "internal_transfer"
+        and str(r.get("reason") or "").startswith("payer name outflow:")
+    ]
+    if payer_out:
+        payer_out_sum = sum(abs(float(r.get("amount") or 0)) for r in payer_out)
+        underwriter_notes.append(
+            {
+                "topic": "Person-name outflows excluded",
+                "note": (
+                    f"{len(payer_out)} outflow ${payer_out_sum:.2f} booked as internal "
+                    f"transfers from the payee name, excluded from living expenses. "
+                    f"Confirm none is rent, board or child support."
+                ),
+                "requires_signoff": True,
+            }
+        )
     underwriter_notes.extend(rent_cadence_notes)
     # The model answered is_business on every row and never once said yes,
     # while leaving some rows unresolved. "Nothing was found" and "some rows
