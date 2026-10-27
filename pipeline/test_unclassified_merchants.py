@@ -127,10 +127,10 @@ def test_repeated_merchant_collapses_to_one_entry_with_a_row_count():
 def test_direction_is_carried_because_it_changes_the_answer():
     """Same person's name: inflow is side-business takings, outflow is not.
 
-    The inflow no longer reaches the worklist at all - payer_classification
-    answers it from the shape of the name - so what this pins now is that the
-    outflow is NOT answered the same way and is still asked about. Direction
-    deciding the answer is the point either way.
+    Neither direction reaches the worklist any more - the payer-name rules
+    answer both from the shape of the name - so what this pins is that the
+    two directions still get different answers, and that the excluded outflow
+    is reported to the underwriter instead of vanishing from the assessment.
     """
     summary = compute_summary(
         _canonical(
@@ -143,10 +143,13 @@ def test_direction_is_carried_because_it_changes_the_answer():
     )
     by_id = {r["transaction_id"]: r for r in summary["part2"]}
     assert by_id["t1"]["category"] == "business_receipts", by_id["t1"]
-    assert by_id["t2"]["category"] == "unclear", by_id["t2"]
-    names = summary["audit"]["unclassified_merchants"]
-    directions = {e["direction"] for e in names if "ZHANG" in e["merchant"].upper()}
-    assert directions == {"outflow"}, directions
+    assert by_id["t2"]["category"] == "internal_transfer", by_id["t2"]
+    assert by_id["t2"]["include"] == "No", by_id["t2"]
+    note = next(
+        n for n in summary["part5"]["underwriter_notes"]
+        if n["topic"] == "Person-name outflows excluded"
+    )
+    assert "1 outflow $40.00" in note["note"], note["note"]
     print("ok test_direction_is_carried_because_it_changes_the_answer")
 
 

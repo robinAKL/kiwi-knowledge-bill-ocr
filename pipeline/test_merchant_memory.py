@@ -144,8 +144,14 @@ def test_applicant_specific_entries_never_cross_binders():
         same = _run([_txn("t1", "ANTHROPIC ANTHROPIC.COMCA", 40.0, "outflow", FILE_A)])
         other = _run([_txn("t1", "ANTHROPIC ANTHROPIC.COMCA", 40.0, "outflow", FILE_B)])
     assert _row(same, "t1")["category"] == "monthly_subscriptions", _row(same, "t1")
-    assert _row(other, "t1")["category"] == "unclear", _row(other, "t1")
+    # The pinned entry must not reach the other binder. A public brand rule
+    # may still answer the row - that judgement is about the merchant, not
+    # this applicant - so pin that memory did not fill it, not the category
+    # the row ends up in.
     assert other["audit"]["memory_filled_rows"] == 0
+    assert not _row(other, "t1")["reason"].startswith(
+        "merchant memory:"
+    ), _row(other, "t1")["reason"]
     print("ok test_applicant_specific_entries_never_cross_binders")
 
 
@@ -173,7 +179,11 @@ def test_the_same_name_leaving_is_not_revenue():
     with _Memory([DIDI]):
         s = _run([_txn("t1", "ZHAO,LILI Bun Lili", 40.0, "outflow", FILE_B)])
     row = _row(s, "t1")
-    assert row["category"] == "unclear", row
+    # Not revenue is the point. The payer-name outflow rule books it as an
+    # internal transfer rather than leaving it unclear; either way the money
+    # must not land in business_receipts.
+    assert row["category"] == "internal_transfer", row
+    assert row["is_business"] == "no", row
     print("ok test_the_same_name_leaving_is_not_revenue")
 
 
@@ -210,7 +220,10 @@ def test_direction_is_part_of_the_key():
     """The same name paying in is takings; paying out is not."""
     with _Memory([PAYER]):
         s = _run([_txn("t1", "ZHAO,LILI Bun Lili", 40.0, "outflow", FILE_A)])
-    assert _row(s, "t1")["category"] == "unclear"
+    # An inflow-keyed memory entry must not answer an outflow. The row is
+    # booked as an internal transfer by the payer-name rule, never as takings.
+    assert _row(s, "t1")["category"] == "internal_transfer", _row(s, "t1")
+    assert s["audit"]["memory_filled_rows"] == 0
     print("ok test_direction_is_part_of_the_key")
 
 

@@ -58,7 +58,7 @@ def test_c9_reads_join_misses_not_the_length_of_the_classifications_array():
         text = (ROOT / "foundry" / name).read_text(encoding="utf-8")
         assert "audit.join_miss_rows" in text, name
         assert "classification count ≠ canonical transaction count" not in text, name
-        assert "one merchant entry covers every row" in text, name
+        assert "one merchant-and-direction entry may cover multiple rows" in text, name
 
 
 def test_c9_warns_and_still_renders_instead_of_blocking():
