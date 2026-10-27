@@ -437,6 +437,12 @@ function Invoke-DeployFunctions {
 
     Write-Info "Function App name: $funcAppName"
 
+    $resourceGroup = Get-TerraformOutputRaw -Name resource_group_name
+    if ([string]::IsNullOrWhiteSpace($resourceGroup)) {
+        Write-Error-Custom "Failed to get resource group name. Run -Action apply first"
+        exit 1
+    }
+
     # Resolve from this script, not the caller's cwd. local.settings.json is gitignored,
     # so Core Tools cannot infer language - always pass --python.
     $functionAppPath = Join-Path $PSScriptRoot "..\..\function_app"
@@ -459,6 +465,23 @@ function Invoke-DeployFunctions {
     }
     finally {
         Pop-Location
+    }
+
+    # func publish rewrites the build-related app settings (it adds BUILD_FLAGS,
+    # ENABLE_ORYX_BUILD and XDG_CACHE_HOME). Express build leaves the artifact as
+    # a zip in /home/data/SitePackages, which the host mounts only when
+    # WEBSITE_RUN_FROM_PACKAGE is set, so re-assert it after every publish.
+    Write-Info "Ensuring WEBSITE_RUN_FROM_PACKAGE=1 so the host mounts the built package..."
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & az functionapp config appsettings set --name $funcAppName --resource-group $resourceGroup --settings WEBSITE_RUN_FROM_PACKAGE=1 --output none 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning-Custom "Could not set WEBSITE_RUN_FROM_PACKAGE; routes may return 404 until it is set manually."
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prev
     }
 
     Write-Info "Required Akahu credential setting: AKAHU_APPLY_API_KEY"
@@ -487,41 +510,51 @@ function Get-TerraformOutputRaw {
     }
 }
 
-# Confirm that the published package is indexed by the Functions host.
+# Confirm that the Functions host actually serves the expected routes.
 function Invoke-VerifyFunctions {
-    $funcAppName = Get-TerraformOutputRaw -Name function_app_name
-    $resourceGroup = Get-TerraformOutputRaw -Name resource_group_name
-    if ([string]::IsNullOrWhiteSpace($funcAppName) -or [string]::IsNullOrWhiteSpace($resourceGroup)) {
-        Write-Error-Custom "Could not read Function App/resource group outputs for deployment verification"
+    $apiBase = Get-TerraformOutputRaw -Name function_api_base_url
+    if ([string]::IsNullOrWhiteSpace($apiBase)) {
+        Write-Error-Custom "Could not read function_api_base_url output for deployment verification"
         exit 1
     }
+    $apiBase = $apiBase.TrimEnd("/")
 
-    $expected = @("assess_with_akahu", "compute_summary_http", "render_report")
-    for ($attempt = 1; $attempt -le 6; $attempt++) {
-        $prev = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        try {
-            $listed = & az functionapp function list --resource-group $resourceGroup --name $funcAppName --query "[].name" --output tsv 2>$null
-            $azExit = $LASTEXITCODE
-        }
-        finally {
-            $ErrorActionPreference = $prev
-        }
-        if ($azExit -eq 0) {
-            $names = @($listed | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { ([string]$_).Trim().Split('/')[-1] })
-            $missing = @($expected | Where-Object { $_ -notin $names })
-            if ($missing.Count -eq 0) {
-                Write-Success "Function host lists all expected routes: $($expected -join ', ')"
-                return
+    # Probe the HTTP routes instead of "az functionapp function list". When the
+    # app runs from a package the management API enumerates nothing, so that list
+    # is empty even while every route is live. A 401 proves the route is
+    # registered (the app is AuthLevel.FUNCTION); 404 means it is not indexed yet.
+    # Indexing the Python v2 decorators has been observed to take ~2.5 minutes,
+    # so allow for that rather than failing after one minute.
+    $expected = @("assess_with_akahu", "compute_summary", "render_report")
+    $missing = @()
+    for ($attempt = 1; $attempt -le 12; $attempt++) {
+        $missing = @()
+        foreach ($route in $expected) {
+            $status = 0
+            try {
+                $resp = Invoke-WebRequest -Uri "$apiBase/$route" -Method Post -Body "{}" -ContentType "application/json" -UseBasicParsing -TimeoutSec 60
+                $status = [int]$resp.StatusCode
+            }
+            catch {
+                if ($_.Exception.Response) {
+                    $status = [int]$_.Exception.Response.StatusCode
+                }
+            }
+            if ($status -eq 0 -or $status -eq 404) {
+                $missing += "$route (HTTP $status)"
             }
         }
-        if ($attempt -lt 6) {
-            Write-Info "Waiting for Functions host indexing (attempt $attempt of 6)..."
-            Start-Sleep -Seconds 10
+        if ($missing.Count -eq 0) {
+            Write-Success "Function host serves all expected routes: $($expected -join ", ")"
+            return
+        }
+        if ($attempt -lt 12) {
+            Write-Info "Waiting for Functions host indexing (attempt $attempt of 12): $($missing -join ", ")"
+            Start-Sleep -Seconds 15
         }
     }
 
-    Write-Error-Custom "Function deployment verification failed. Expected routes: $($expected -join ', '). Check Function App logs and deployment output."
+    Write-Error-Custom "Function deployment verification failed. Routes still missing: $($missing -join ", "). Check the Function App logs, and that WEBSITE_RUN_FROM_PACKAGE is set so the built package is mounted."
     exit 1
 }
 

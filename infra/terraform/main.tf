@@ -280,9 +280,15 @@ resource "azurerm_linux_function_app" "main" {
       "FUNCTIONS_WORKER_RUNTIME"       = "python"
       "FUNCTIONS_WORKER_PROCESS_COUNT" = "1"
       # Linux Python needs Oryx to install requirements.txt during publish.
-      # WEBSITE_RUN_FROM_PACKAGE disables this remote build path.
+      # Oryx express build leaves the result as a zip under
+      # /home/data/SitePackages, and the host only mounts that zip when
+      # WEBSITE_RUN_FROM_PACKAGE is set. "1" is therefore the counterpart of
+      # the remote build, not a replacement for it: a URL value is what
+      # bypasses the build, "1" is not. Without it every route returns 404
+      # while wwwroot holds nothing but host.json.
       "ENABLE_ORYX_BUILD"              = "true"
       "SCM_DO_BUILD_DURING_DEPLOYMENT" = "true"
+      "WEBSITE_RUN_FROM_PACKAGE"       = "1"
 
       # Operator-Provided (set via Function App settings)
       "STATEMENTS_STORAGE_CONNECTION_STRING" = azurerm_storage_account.main[0].primary_connection_string
@@ -315,6 +321,7 @@ resource "azurerm_linux_function_app" "main" {
       app_settings["AKAHU_APPLY_API_KEY"],
       app_settings["APPLICATIONINSIGHTS_CONNECTION_STRING"],
       app_settings["BUILD_FLAGS"],
+      app_settings["WEBSITE_RUN_FROM_PACKAGE"],
       app_settings["XDG_CACHE_HOME"],
       site_config[0].application_insights_connection_string,
       site_config[0].application_insights_key,

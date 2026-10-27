@@ -166,24 +166,35 @@ When the tool returns `ready_for_classification`, it stores the batch and return
 
 ## 7. Confirm deployment and troubleshoot
 
-The `apply` pipeline verifies function indexing. You can also inspect it with:
+The `apply` pipeline verifies the routes. You can also check them yourself by
+calling each one without a key:
 
 ```powershell
-$functionApp = terraform output -raw function_app_name
-$resourceGroup = terraform output -raw resource_group_name
-az functionapp function list `
-  --name $functionApp `
-  --resource-group $resourceGroup `
-  --query "[].name" `
-  --output table
+$apiBase = terraform output -raw function_api_base_url
+foreach ($route in "assess_with_akahu", "compute_summary", "render_report") {
+  try { $code = (Invoke-WebRequest "$apiBase/$route" -Method Post -Body "{}" -ContentType "application/json" -UseBasicParsing).StatusCode }
+  catch { $code = [int]$_.Exception.Response.StatusCode }
+  "$route -> $code"
+}
 ```
 
-Expected function names are `assess_with_akahu`, `compute_summary_http`, and `render_report`. The public HTTP paths are `/api/assess_with_akahu`, `/api/compute_summary`, and `/api/render_report`.
+`401` is the healthy answer: the route exists and is asking for the key. `404`
+means the host has not indexed it yet — wait and repeat, as indexing the Python
+v2 decorators can take a couple of minutes.
+
+Do **not** verify with `az functionapp function list`. The app runs from a
+mounted package, so that management API enumerates nothing and returns an empty
+list even when every route is live.
+
+The function names are `assess_with_akahu`, `compute_summary_http` and
+`render_report`; the public HTTP paths are `/api/assess_with_akahu`,
+`/api/compute_summary` and `/api/render_report`.
 
 | Message or symptom | What to check |
 | --- | --- |
 | `AKAHU_APPLY_API_KEY is not configured` | Add the exact app setting in step 4, save it, and wait for the restart. |
 | `still contains the setup placeholder` | Replace `REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY` with the real Akahu Apply key. |
+| Every route returns 404 and `wwwroot` holds only `host.json` | `WEBSITE_RUN_FROM_PACKAGE` is missing. Oryx express build leaves the artifact as a zip in `/home/data/SitePackages`, and the host mounts it only when that setting is `1`. Terraform sets it; re-assert it if a publish removed it. |
 | Deployment verification says an expected function is missing | Check the publish output and wait for host indexing; rerun the function list command. Check App Service logs and confirm Terraform's Python remote-build settings remain enabled. |
 | Foundry gets 401/403 | Update the Project connection with the Function App Host `default` key in `x-functions-key`, then make sure the OpenAPI tool is actually using that connection. |
 | Foundry gets 404 | Upload the generated OpenAPI file for this deployment, not the template; confirm its server URL ends in `/api` and the functions are indexed. |
