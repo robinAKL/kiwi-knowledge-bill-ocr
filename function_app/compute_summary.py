@@ -532,11 +532,21 @@ def _index_classifications(
     by_merchant: dict[str, list[str]] = defaultdict(list)
     txn_by_id = {txn.get("transaction_id"): txn for txn in txns or []}
     for txn in txns or []:
-        for key in {
+        keys = {
             str(txn.get("merchant_normalized") or "").upper().strip(),
             merchant_join_key(txn.get("merchant_normalized")),
             merchant_join_key(txn.get("description")),
-        }:
+        }
+        # Statement processors sometimes append the country to the legal
+        # entity (`NZ100% LTD NZ`) while the classifier returns the trading
+        # name (`NZ100% LTD`). Add this alias only for the explicit legal
+        # entity + NZ suffix form; do not strip arbitrary final words.
+        keys |= {
+            key[:-3].rstrip()
+            for key in tuple(keys)
+            if re.search(r"\bLTD NZ$", key)
+        }
+        for key in keys:
             if key:
                 by_merchant[key].append(txn["transaction_id"])
 
@@ -666,7 +676,9 @@ _SCHOOL_UNCLEAR_RE = re.compile(
     re.I,
 )
 _TRADE_UNCLEAR_RE = re.compile(
-    r"\b(?:GOCARDLESS|GOOGLE\s*ADS|IWG|GITHUB|UPWORK|FREELANCER|ANTHROPIC|CLAUDE)\b",
+    # Google appends the customer/account reference directly to ADS (for
+    # example `GOOGLE ADS9346458813`), so permit digits before the word edge.
+    r"\b(?:GOCARDLESS|GOOGLE\s*ADS\d*|IWG|GITHUB|UPWORK|FREELANCER|ANTHROPIC|CLAUDE|VERCEL|ELEVENLABS|WE\s+WORK\s+REMOTELY)\b",
     re.I,
 )
 _TRANSPORT_UNCLEAR_RE = re.compile(
@@ -674,11 +686,58 @@ _TRANSPORT_UNCLEAR_RE = re.compile(
     re.I,
 )
 _IKEA_RE = re.compile(r"\bIKEA\b", re.I)
+_SPORTS_RETAIL_UNCLEAR_RE = re.compile(
+    r"\b(?:99\s*BIKES?|STIRLING\s+SPORTS?|SP\s+BLUE\s+SPORT)\b", re.I
+)
+_GROCERY_RETAIL_UNCLEAR_RE = re.compile(r"\bPANDA\s+MART\b", re.I)
+_HOMEWARE_RETAIL_UNCLEAR_RE = re.compile(
+    r"\b(?:PERFECT\s+LIFE\s+HOMEWARE|GIFT\s+EMOTION)\b", re.I
+)
+_INVESTMENT_PLATFORM_UNCLEAR_RE = re.compile(r"\bMOOMOO\s+SECURITIES\b", re.I)
+_GOVERNMENT_FEE_UNCLEAR_RE = re.compile(
+    r"\b(?:INLAND\s+REVENUE|IRD\s+CONV(?:ERSION)?\s+FEE|"
+    r"MIN\s+BUS\s+INNOVATION|MINISTRY\s+OF\s+BUSINESS)\b", re.I
+)
 
 
 def obvious_unclear_classification(txn: dict[str, Any]) -> dict[str, Any] | None:
-    """A category for an obvious school, processor, or fine, or None."""
+    """Classify named, high-confidence merchants omitted by the model."""
     text = f"{txn.get('description') or ''} {txn.get('merchant_normalized') or ''}"
+    if _SPORTS_RETAIL_UNCLEAR_RE.search(text):
+        return {
+            "category": "recreation_entertainment",
+            "include_in_living_expenses": True,
+            "is_business": "no",
+            "reason": "recognised bicycle/sports retailer; discretionary recreation spend",
+        }
+    if _GROCERY_RETAIL_UNCLEAR_RE.search(text):
+        return {
+            "category": "food_grocery_clothing_personal_care",
+            "include_in_living_expenses": True,
+            "is_business": "no",
+            "reason": "recognised grocery/variety retailer; household purchase",
+        }
+    if _HOMEWARE_RETAIL_UNCLEAR_RE.search(text):
+        return {
+            "category": "other",
+            "include_in_living_expenses": True,
+            "is_business": "no",
+            "reason": "recognised homeware/gift retailer; household discretionary purchase",
+        }
+    if _INVESTMENT_PLATFORM_UNCLEAR_RE.search(text):
+        return {
+            "category": "kiwisaver_savings_investments",
+            "include_in_living_expenses": False,
+            "is_business": "no",
+            "reason": "recognised investment platform; savings/investment transfer",
+        }
+    if _GOVERNMENT_FEE_UNCLEAR_RE.search(text):
+        return {
+            "category": "other",
+            "include_in_living_expenses": False,
+            "is_business": "no",
+            "reason": "identified government/tax payment; excluded from household living spend",
+        }
     if _SCHOOL_UNCLEAR_RE.search(text):
         return {
             "category": "education",
