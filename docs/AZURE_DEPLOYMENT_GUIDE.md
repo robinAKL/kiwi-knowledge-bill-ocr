@@ -194,7 +194,7 @@ The function names are `assess_with_akahu`, `compute_summary_http` and
 | --- | --- |
 | `AKAHU_APPLY_API_KEY is not configured` | Add the exact app setting in step 4, save it, and wait for the restart. |
 | `still contains the setup placeholder` | Replace `REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY` with the real Akahu Apply key. |
-| Every route returns 404 and `wwwroot` holds only `host.json` | `WEBSITE_RUN_FROM_PACKAGE` is missing. Oryx express build leaves the artifact as a zip in `/home/data/SitePackages`, and the host mounts it only when that setting is `1`. Terraform sets it; re-assert it if a publish removed it. |
+| Every route returns 404 and `wwwroot` holds only `host.json` | Oryx express build leaves the artifact as a zip in `/home/data/SitePackages`. The host serves it only when `WEBSITE_RUN_FROM_PACKAGE` is `1` **and** the host has been restarted since the upload — the publish alone does not pick it up when the setting was already `1`, because nothing then changes to recycle the host. Check the setting, then `az functionapp restart`; routes answer 401 within about 20 seconds. |
 | Deployment verification says an expected function is missing | Check the publish output and wait for host indexing; rerun the function list command. Check App Service logs and confirm Terraform's Python remote-build settings remain enabled. |
 | Foundry gets 401/403 | Update the Project connection with the Function App Host `default` key in `x-functions-key`, then make sure the OpenAPI tool is actually using that connection. |
 | Foundry gets 404 | Upload the generated OpenAPI file for this deployment, not the template; confirm its server URL ends in `/api` and the functions are indexed. |

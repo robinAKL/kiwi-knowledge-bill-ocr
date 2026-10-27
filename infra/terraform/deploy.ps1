@@ -484,6 +484,24 @@ function Invoke-DeployFunctions {
         $ErrorActionPreference = $prev
     }
 
+    # Restart so the host mounts the package that publish just uploaded. Setting
+    # WEBSITE_RUN_FROM_PACKAGE is not enough on its own: when Terraform already
+    # set it at create time the value does not change here, nothing recycles the
+    # host, and it keeps serving the empty state it started with - every route
+    # answers 404 while the artifact sits unread in /home/data/SitePackages.
+    Write-Info "Restarting $funcAppName so the host mounts the new package..."
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & az functionapp restart --name $funcAppName --resource-group $resourceGroup --output none 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning-Custom "Restart failed; routes may return 404 until the app is restarted."
+        }
+    }
+    finally {
+        $ErrorActionPreference = $prev
+    }
+
     Write-Info "Required Akahu credential setting: AKAHU_APPLY_API_KEY"
     Write-Info "Azure Portal: Function App '$funcAppName' -> Settings -> Environment variables -> App settings"
     Write-Info "If the value is REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY, replace it with your Akahu Apply API key and save."
