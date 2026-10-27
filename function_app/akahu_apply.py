@@ -443,7 +443,7 @@ def _convert_report(accounts: list[dict], transactions: list[dict], data_sources
         ],
         "akahu_classifications": classifications,
         "akahu_audit": {
-            "classification_mapping_version": "2",
+            "classification_mapping_version": "3",
             "transaction_count_from_akahu": len(transactions),
             "transaction_count_normalized": len(canonical_transactions),
             "transactions_auto_mapped": len(classifications),
