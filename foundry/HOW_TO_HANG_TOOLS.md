@@ -7,7 +7,7 @@ Document Intelligence or AI Search.
 
 | operationId | Purpose |
 |---|---|
-| `assess_with_akahu` | Read one Blob case folder, upload PDFs to Akahu Apply, retrieve its report JSON, convert to canonical rows, and return an unresolved merchant worklist. |
+| `assess_with_akahu` | Read one Blob case folder and upload PDFs once. Resume with `application_id`, the same `assessment_date`, and `report_id` if returned; omit `binder` and `prefix`. The Function waits 20 seconds before a resumed check, then polls Akahu internally. |
 | `compute_summary` | Merge Akahu's confident mappings with Agent review labels and calculate all servicing figures in Python. |
 | `render_report` | Create the lender Excel and HTML reports and return short-lived download URLs. |
 
@@ -29,7 +29,11 @@ Document Intelligence or AI Search.
    running an assessment. Never put the real key in Terraform variables, `.env`,
    the OpenAPI file, prompt, Blob path, or chat.
 4. Optional settings are `AKAHU_APPLY_BASE_URL`, `AKAHU_POLL_SECONDS` (default
-   4), and `AKAHU_MAX_WAIT_SECONDS` (default 180). Akahu allows PDF uploads up
+4), and `AKAHU_MAX_WAIT_SECONDS` (default 45 per processing stage). A
+`processing` response includes the Akahu application id; resume with that id,
+the same assessment date, and `report_id` if present. The Function waits 20
+seconds before each resumed status check and does not re-upload PDFs. The Agent
+should make no more than 6 resume calls in one turn. Akahu allows PDF uploads up
    to 50 MB each.
 5. Publish the Function App code so these routes respond:
 
@@ -46,9 +50,9 @@ App. The Akahu route is the only PDF ingestion path.
 
 1. Open the Foundry project and the `verify-transaction-agent` agent.
 2. Under **Tools**, add an **OpenAPI 3.0 specified tool** and provide the
-   environment-specific file `foundry/openapi-servicing-jtqnqo.json` for the
-   current `kiwi-ocr-func-jtqnqo` deployment. If you deploy another Function
-   App, regenerate this file from `foundry/openapi-servicing.json` and set
+   environment-specific file `foundry/openapi-servicing-hsl1v0.json` for the
+   current `kiwi-ocr-func-hsl1v0` deployment. If you deploy another Function
+   App, regenerate the environment-specific file from the same schema and set
    `servers[0].url` to that app's `/api` URL.
 3. Configure the Function App authentication connection with the
    `x-functions-key` header. Do not use Anonymous auth for a production app.

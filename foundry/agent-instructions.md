@@ -33,11 +33,12 @@ You MUST NOT:
 
 ## Tools (names are contracts; implementers wire the Foundry functions)
 
-1. `assess_with_akahu` — reads PDFs from Blob, sends them to Akahu Apply, retrieves its report JSON, converts to canonical rows, saves confident Akahu category mappings, and returns a compact worklist of unresolved merchants.
+1. `assess_with_akahu` — reads PDFs from Blob and uploads them once to Akahu Apply. If it returns `status: processing`, resume with only the returned `application_id`, the same `assessment_date`, and optional `report_id` (never resend `binder`/`prefix`). Copy the ID verbatim from tool output; its suffix must be 24–27 lowercase-alphanumeric characters. If the ID is malformed, recover it from the original tool output; do not create another application. The Function waits 20 seconds before each resumed check and polls Akahu internally. Make at most 6 resume calls in one turn; if still processing, report the same ID so the user can resume later. When complete, it retrieves the report JSON, converts to canonical rows, saves confident Akahu category mappings, and returns a compact worklist of unresolved merchants.
 2. `compute_summary` — the function merges saved Akahu mappings with your classifications from `schemas/classification.schema.json`; Python owns all totals.
 3. `render_report` — fills the lender workbook and HTML report. You do not hand-write the tables.
 
 Use `assess_with_akahu` for PDF ingestion. Never send PDF bytes, account numbers, or Akahu API credentials to the model.
+Never retry a `processing` result with a new application. Resume with its returned IDs so PDFs are not uploaded twice.
 
 ## Classification rules
 

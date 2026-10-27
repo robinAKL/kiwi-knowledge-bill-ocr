@@ -20,7 +20,7 @@ The user-visible deliverables are the Excel and HTML URLs from step 4 plus a
 concise audit summary copied from tool results.
 
 ```
-1. assess_with_akahu      → batch_id + unresolved classification_worklist
+1. assess_with_akahu      → processing + application_id, then resume until batch_id + worklist
 2. (you)                  → classifications for unresolved merchants only
 3. compute_summary        → { batch_id, classifications }
 4. render_report          → { summary_id, format: "both" }
@@ -37,8 +37,26 @@ index; Akahu Apply handles statement extraction.
 `assessment_date` = the user's ISO date, or omit (tool defaults to today).
 Never hardcode a date from an older run.
 
+If the response has `status: "processing"`, save its `application_id`,
+`assessment_date`, and optional `report_id`. Call `assess_with_akahu` again
+with only `application_id`, `assessment_date`, and `report_id` when present.
+Copy `application_id` verbatim from the tool JSON; do not retype it from your
+own prose. Akahu IDs have a 24–27 character lowercase-alphanumeric suffix.
+If the ID you have does not match that format, do not call the tool and do not
+create a new application; retrieve the full ID from the original tool output.
+Do not include `binder` or `prefix` on a resume call. The Function waits 20
+seconds before each resumed check, then polls Akahu internally (4-second poll
+interval and 45-second maximum per processing stage by default). Make no more
+than 6 resume calls in one turn. This resumes the existing Akahu application
+and does not upload the PDFs again. Never restart the assessment or create a
+new application to handle this status. If it remains `processing` after 6
+resume calls, tell the user it is still pending and give the same
+`application_id`; resume that application on a later user request. If the
+tool returns `ready_for_classification`, continue below. If it returns an
+actual failure, stop and report the error.
+
 Keep `batch_id`. Step 3 uses that string, not the rows. The function submits the
-PDFs to Akahu Apply, waits for its report, retrieves every JSON page, converts
+PDFs to Akahu Apply once, retrieves every JSON page after processing completes, converts
 transactions to canonical format, and stores Akahu's confident category maps.
 
 **Gate 1 — stop** unless `status` is `"ready_for_classification"` and
