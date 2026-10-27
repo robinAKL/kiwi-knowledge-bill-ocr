@@ -127,6 +127,8 @@ Three routes on the Function App (`host.json` route prefix `api`), described for
 
 ## Deploy
 
+For the current Windows/Azure setup steps—including the Function App key screenshot—see [the Azure deployment guide](docs/AZURE_DEPLOYMENT_GUIDE.md) or its [HTML version](docs/AZURE_DEPLOYMENT_GUIDE.html).
+
 1. Create an **Azure Function App** (Python 3.11+) and a private Azure Blob input container. Akahu Apply API access must be enabled for your organisation.
 2. Publish the functions:
 

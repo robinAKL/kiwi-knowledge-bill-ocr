@@ -1,129 +1,172 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Install guide — Kiwi Knowledge Bill OCR</title>
-  <style>
-    body { font-family: "Segoe UI", sans-serif; line-height: 1.65; color: #1f2328; max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
-    h1 { font-size: 1.8rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.3em; }
-    h2 { font-size: 1.25rem; margin-top: 2rem; }
-    code, pre { font-family: Consolas, "Courier New", monospace; }
-    code { background: #f6f8fa; padding: 0.1em 0.35em; border-radius: 4px; }
-    pre { background: #f6f8fa; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
-    ol li, ul li { margin: 0.35em 0; }
-    .note { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 8px; padding: 12px 14px; }
-    .stop { background: #ffebe9; border: 1px solid #ff8182; border-radius: 8px; padding: 12px 14px; }
-    table { border-collapse: collapse; width: 100%; margin: 12px 0; }
-    th, td { border: 1px solid #d0d7de; padding: 8px 10px; text-align: left; vertical-align: top; }
-    th { background: #f6f8fa; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Current Kiwi Knowledge Bill OCR Azure installation and deployment guide, including the Akahu Apply API key setting.">
+<title>Install and deploy — Kiwi Knowledge Bill OCR</title>
+<style>
+:root{color-scheme:light;--ink:#17251f;--muted:#53665d;--green:#087a53;--line:#dbe4de;--paper:#f6f8f6;--note:#edf5ef;--code:#f0f3f1}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.68 Inter,"Segoe UI",Arial,sans-serif}
+main{max-width:980px;margin:40px auto 80px;padding:48px 56px;background:#fff;border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 50px #17382b12}
+h1,h2,h3{line-height:1.2;letter-spacing:-.025em}h1{font-size:2.25rem;margin:0 0 1.25rem}h2{font-size:1.55rem;margin:2.6rem 0 1rem;padding-top:1rem;border-top:1px solid var(--line)}h3{font-size:1.15rem;margin:1.7rem 0 .7rem}
+p{margin:.75rem 0;color:var(--muted)}strong{color:var(--ink)}a{color:var(--green);text-underline-offset:3px}ul,ol{padding-left:1.5rem;color:var(--muted)}li{margin:.5rem 0}code{font: .9em/1.55 Consolas,"Cascadia Code",monospace;background:var(--code);padding:.12em .35em;border-radius:5px;color:#24382f}pre{overflow:auto;background:#13271e;color:#e9f4ec;padding:18px 20px;border-radius:10px;line-height:1.55}pre code{padding:0;background:none;color:inherit;font-size:.9rem}.note,.callout{margin:1.3rem 0;padding:14px 18px;background:var(--note);border-left:4px solid var(--green);border-radius:7px;color:var(--ink)}table{width:100%;border-collapse:collapse;margin:1rem 0 1.6rem;font-size:.95rem}th,td{padding:10px 12px;text-align:left;vertical-align:top;border:1px solid var(--line)}th{background:var(--note);color:var(--ink)}figure{margin:1.4rem 0;padding:10px;background:#f8faf8;border:1px solid var(--line);border-radius:12px}figure img{display:block;width:100%;height:auto;border-radius:6px}figcaption{font-size:.86rem;color:var(--muted);padding:8px 4px 2px}blockquote{margin:1rem 0;padding:1px 16px;border-left:4px solid #c48b2a;background:#fff8e8;border-radius:6px}blockquote p{color:var(--ink)}.footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--line);font-size:.85rem;color:var(--muted)}
+@media(max-width:700px){main{margin:0;padding:28px 20px;border:0;border-radius:0}h1{font-size:1.8rem}h2{font-size:1.35rem}table{display:block;overflow-x:auto}}
+@media print{body{background:#fff}main{max-width:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none}pre,figure,table{break-inside:avoid}a{color:inherit;text-decoration:none}}
+</style>
 </head>
-<body>
-  <h1>Install guide</h1>
-  <p>From a new Windows machine: install the Azure CLI, sign in, create <code>terraform.tfvars</code>, run <code>infra/terraform/deploy.ps1</code>, then connect AI Foundry to the Function App. Every step below matches a script in this repo.</p>
-  <p>The environment already built is resource group <code>kiwi-ocr-rg-stmt03</code>, Foundry account <code>kiwi-ocr-aiservices-stmt03</code>, project <code>kiwi-ocr-proj-stmt03</code>, function <code>kiwi-ocr-func-stmt03</code>. For a new environment, change <code>unique_suffix</code> and the names follow.</p>
-  <p class="note">The classification model must be <strong>5.4</strong>. gpt-4o leaves salary and obvious merchants as unclear. Terraform still creates the AIServices deployment under the name <code>gpt-4o</code> (<code>infra/terraform/main.tf</code> hardcodes that name). After apply, set the Foundry agent's model to 5.4. Do not leave it on gpt-4o.</p>
-
-  <h2>1. Install local tools</h2>
-  <p>Open PowerShell. After these three finish, <strong>close the window and open a new one</strong>. Otherwise <code>az</code> and <code>terraform</code> are not on PATH yet.</p>
-  <pre>winget install --exact --id Microsoft.AzureCLI
-winget install --exact --id Hashicorp.Terraform
-winget install --exact --id OpenJS.NodeJS.LTS</pre>
-  <p>Then install Azure Functions Core Tools 4. A plain <code>npm install -g</code> on Windows often fails with EPERM (permission denied). Add <code>--unsafe-perm true</code>:</p>
-  <pre>npm install -g azure-functions-core-tools@4 --unsafe-perm true</pre>
-  <p>Confirm all four print a version. Terraform must be 1.5 or newer. Core Tools must be 4.x.</p>
-  <pre>az version
+<body><main>
+<h1>Install and deploy — Kiwi Knowledge Bill OCR</h1>
+<p><strong>Current deployment:</strong> Azure Functions + private Blob Storage + Akahu Apply + Microsoft Foundry. This guide follows the current <code>deploy.ps1</code> workflow and the resumable Akahu assessment flow. It does not describe the retired Document Intelligence ingestion route.</p>
+<p>The intended flow is:</p>
+<pre><code class="language-text">Private Blob case folder → Azure Function → Akahu Apply → canonical batch
+↓
+Foundry classifies unresolved merchants → Function computes totals → Excel + HTML</code></pre>
+<h2>Before you start</h2>
+<h3>Required tools</h3>
+<p>On Windows, install:</p>
+<ul>
+<li><a href="https://learn.microsoft.com/cli/azure/install-azure-cli-windows">Azure CLI</a> — sign in and select the Azure subscription.</li>
+<li><a href="https://developer.hashicorp.com/terraform/install">Terraform CLI</a> — version 1.5 or later.</li>
+<li><a href="https://learn.microsoft.com/azure/azure-functions/functions-run-local">Azure Functions Core Tools v4</a> — required to publish the Python Function App. Microsoft documents the Windows npm install as <code>npm i -g azure-functions-core-tools@4 --unsafe-perm true</code>.</li>
+<li>PowerShell 7 (<code>pwsh</code>) and Git.</li>
+<li>An Azure subscription where your account can create the resources in the Terraform plan.</li>
+<li>Akahu Apply API access and a valid Akahu Apply API key.</li>
+</ul>
+<p>Python 3.11 is the Function App runtime. Publishing uses Azure&#x27;s remote build settings configured by Terraform; installing Python locally is only needed if you also want to run the Python test harnesses.</p>
+<p>Open a <strong>new PowerShell window</strong> after installing tools and check:</p>
+<pre><code class="language-powershell">az version
 terraform version
-node --version
-func --version</pre>
-
-  <h2>2. Sign in and pick the subscription</h2>
-  <pre>az login
-az account set --subscription "your-subscription-name"
-az account show --query "{name:name, id:id}" --output table</pre>
-  <p><code>deploy.ps1</code> runs <code>az account show</code> and exports <code>ARM_SUBSCRIPTION_ID</code> and <code>ARM_TENANT_ID</code>. The azurerm 4.x provider fails without them. Do not commit a subscription id.</p>
-  <p>If the script says <code>Not authenticated to Azure. Run: az login</code>, run the login above and start the script again.</p>
-
-  <h2>3. Go to the script directory</h2>
-  <p>Every deploy command runs from <code>infra/terraform</code>, not the repo root.</p>
-  <pre>cd D:\workspace\kiwi-knowledge-bill-ocr\infra\terraform</pre>
-  <p>The script is <code>deploy.ps1</code>. Foundry follow-up text is printed by <code>configure-foundry.ps1</code> in the same folder, invoked as <code>deploy.ps1 -Action configure-foundry</code>.</p>
-
-  <h2>4. Create terraform.tfvars</h2>
-  <p>Nothing in the repo writes <code>terraform.tfvars</code> for you. <code>deploy.ps1</code> only adds <code>-var-file=terraform.tfvars</code> when that file already exists. Without it, Terraform uses the defaults in <code>variables.tf</code>, and the names and region will be wrong.</p>
-  <p>Copy the example, then edit it. The copy is gitignored. Do not commit it.</p>
-  <pre>Copy-Item terraform.tfvars.example terraform.tfvars</pre>
-  <p>Open <code>infra/terraform/terraform.tfvars</code> and set at least these:</p>
-  <table>
-    <tr><th>Variable</th><th>Value used for stmt03</th><th>What it does</th></tr>
-    <tr><td><code>project_name</code></td><td><code>kiwi-ocr</code></td><td>Name prefix</td></tr>
-    <tr><td><code>unique_suffix</code></td><td><code>stmt03</code></td><td>Empty means a random suffix. Use 4–8 characters to keep the names stable</td></tr>
-    <tr><td><code>location</code></td><td><code>australiaeast</code></td><td>Region</td></tr>
-    <tr><td><code>environment</code></td><td><code>dev</code></td><td>Tag</td></tr>
-    <tr><td><code>create_foundry_aiservices</code></td><td><code>true</code></td><td>Creates the Foundry project visible at ai.azure.com</td></tr>
-    <tr><td><code>create_classic_foundry_hub</code></td><td><code>false</code></td><td>The classic hub does not show in the new portal. Leave this off</td></tr>
-  </table>
-  <p>With suffix <code>stmt03</code>, Terraform names the resources:</p>
-  <ul>
-    <li>Resource group <code>kiwi-ocr-rg-stmt03</code></li>
-    <li>Function <code>kiwi-ocr-func-stmt03</code></li>
-    <li>Foundry account <code>kiwi-ocr-aiservices-stmt03</code></li>
-    <li>Project <code>kiwi-ocr-proj-stmt03</code></li>
-    <li>Storage account <code>kiwiocrsastmt03</code> (lowercase, hyphens removed)</li>
-  </ul>
-  <p class="stop">Do not run <code>apply</code> against a subscription that is already in use unless this is the stack you mean to create or update. <code>deploy.ps1 -Action apply</code> creates real resources and incurs cost.</p>
-
-  <h2>5. Run deploy.ps1 in this order</h2>
-  <p>Stay in <code>infra/terraform</code>.</p>
-  <pre>.\deploy.ps1 -Action init
-.\deploy.ps1 -Action validate
-.\deploy.ps1 -Action plan
-.\deploy.ps1 -Action apply
-.\deploy.ps1 -Action deploy-functions
-.\deploy.ps1 -Action generate-openapi
-.\deploy.ps1 -Action configure-foundry
-.\deploy.ps1 -Action outputs</pre>
-  <ol>
-    <li><code>init</code> only initializes local state (<code>terraform init -backend=false</code>).</li>
-    <li><code>validate</code> and <code>plan</code> create nothing. Read the plan and confirm the function name is <code>kiwi-ocr-func-&lt;your-suffix&gt;</code>.</li>
-    <li><code>apply</code> asks again before it creates anything.</li>
-    <li><code>deploy-functions</code> publishes from the repo's <code>function_app</code> directory with <code>func azure functionapp publish &lt;function-name&gt; --python</code>. The remote build uses Python 3.11. A newer local Python is only a warning.</li>
-    <li><code>generate-openapi</code> reads the function URL from Terraform output and writes <code>foundry/openapi-servicing-&lt;suffix&gt;.json</code>. Do not commit that file. The template <code>foundry/openapi-servicing.json</code> still points at the old vikas host. <strong>Do not upload the template to Foundry.</strong></li>
-    <li><code>configure-foundry</code> prints the portal steps in the terminal. It may print the function key on screen. Do not paste that output into chat, email, or the repo.</li>
-  </ol>
-
-  <h2>6. Commands when a step says permission denied</h2>
-  <h3>EPERM while installing Core Tools</h3>
-  <p>Same command as step 1. The flag is <code>--unsafe-perm true</code>:</p>
-  <pre>npm install -g azure-functions-core-tools@4 --unsafe-perm true</pre>
-
-  <h3>Azure returns AuthorizationFailed</h3>
-  <p><code>terraform apply</code> or <code>az functionapp keys list</code> returns AuthorizationFailed when the signed-in account is not Contributor on the subscription. You usually cannot grant that role to yourself. A subscription Owner or User Access Administrator runs it. First get your object id:</p>
-  <pre>az ad signed-in-user show --query id --output tsv</pre>
-  <p>The Owner, in their own signed-in session, runs this. Replace both placeholders. Do not commit them:</p>
-  <pre>az role assignment create --assignee "&lt;object id from above&gt;" --role "Contributor" --scope "/subscriptions/&lt;subscription id&gt;"</pre>
-  <p>Role assignment can take a few minutes. Then run <code>az account set</code> again and resume at the step that failed. Do not start a second stack from <code>init</code>.</p>
-  <p>To let the Function App call Document Intelligence with a managed identity, do not run a role command by hand. Set <code>use_managed_identity = true</code> in <code>terraform.tfvars</code> and run <code>.\deploy.ps1 -Action apply</code>. The <code>az role assignment create --role "Cognitive Services User"</code> snippet in <code>docs/AZURE_DEPLOYMENT_GUIDE.md</code> is the same step written out by hand. Terraform does it when that flag is on.</p>
-
-  <h2>7. Connect Foundry to the Function App</h2>
-  <p>Terraform cannot do this part. The portal is <a href="https://ai.azure.com">https://ai.azure.com</a>.</p>
-  <ol>
-    <li>Open project <code>kiwi-ocr-proj-stmt03</code> (or <code>kiwi-ocr-proj-&lt;suffix&gt;</code> for a new environment). The resources already exist. Do not create another hub.</li>
-    <li>Create an agent. Set the model to <strong>5.4</strong>. Do not use gpt-4o.</li>
-    <li>Turn Code Interpreter off.</li>
-    <li>Add tool → OpenAPI spec. Upload the file from step 5, <code>foundry/openapi-servicing-&lt;suffix&gt;.json</code>. For stmt03, <code>servers[0].url</code> must be <code>https://kiwi-ocr-func-stmt03.azurewebsites.net/api</code>. Do not upload <code>foundry/openapi-servicing.json</code> from the repo.</li>
-    <li>Create a project connection. The connection name is <code>function-app-key</code> (a label only). The custom header name must be <code>x-functions-key</code>, matching <code>securitySchemes.functionsKey</code> in the OpenAPI file. The value is the function Host key named <code>default</code>, not <code>_master</code>. In the portal: Function App → App keys → Host keys → default. Do not paste that value into chat or into the OpenAPI file.</li>
-    <li>Select that connection on the OpenAPI tool. Do not paste the key into the tool a second time.</li>
-    <li>Paste the whole of <code>foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt</code> into the agent's Instructions. <code>foundry/prompt-foundry-v2.md</code> is the same text for people editing the prompt. Do not upload the markdown file.</li>
-    <li>Start a new Foundry chat before running a statement. An old chat keeps the previous model and the previous instructions.</li>
-  </ol>
-  <p>Do not use the portal Functions list to decide whether publish worked. That page shows Runtime version Error and an empty list. Without a key: <code>GET https://kiwi-ocr-func-stmt03.azurewebsites.net/</code> returns 200, and <code>POST /api/compute_summary</code> returns 401. That means the code and the route are there.</p>
-
-  <h2>8. Publish again after a code change</h2>
-  <p>When only function code changed and the infrastructure did not, skip <code>apply</code>:</p>
-  <pre>cd D:\workspace\kiwi-knowledge-bill-ocr\infra\terraform
-.\deploy.ps1 -Action deploy-functions</pre>
-  <p>When only the prompt changed, do not publish the function. Open a new Foundry chat and paste <code>PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt</code> again.</p>
-</body>
-</html>
+func --version
+git --version</code></pre>
+<p>Core Tools must report version 4.x. If <code>func</code> resolves to an unexpected installation, run <code>where.exe func</code> and remove conflicting Core Tools installs before publishing.</p>
+<h3>Two different keys — keep them separate</h3>
+<table><thead><tr><th>Key</th><th>Used by</th><th>Where it belongs</th></tr></thead><tbody>
+<tr><td><code>AKAHU_APPLY_API_KEY</code></td><td>The Function App authenticates to Akahu Apply</td><td>Function App → <strong>Settings → Environment variables → App settings</strong></td></tr>
+<tr><td>Function App <strong>Host key</strong> (<code>default</code>)</td><td>Foundry authenticates requests to the Function App</td><td>Foundry <strong>Project connection</strong>, HTTP header <code>x-functions-key</code></td></tr>
+</tbody></table>
+<p>They are not interchangeable. Never put either key in Git, the OpenAPI file, <code>terraform.tfvars</code>, or a chat prompt.</p>
+<h2>1. Sign in to the right Azure subscription</h2>
+<p>In PowerShell:</p>
+<pre><code class="language-powershell">az login
+az account list --output table
+az account set --subscription &quot;&lt;subscription name or ID&gt;&quot;
+az account show --query &quot;{subscription:name,id:id,tenant:tenantId}&quot; --output table</code></pre>
+<p>Before deploying, check the selected subscription and resource group carefully. Terraform creates billable Azure resources. Do not use <code>-AutoApprove</code> for a first deployment.</p>
+<h2>2. Prepare the Terraform settings</h2>
+<p>From the repository root, open the Terraform folder and make a local copy of the example:</p>
+<pre><code class="language-powershell">Set-Location .\infra\terraform
+Copy-Item .\terraform.tfvars.example .\terraform.tfvars
+notepad .\terraform.tfvars</code></pre>
+<p>Review at least these settings:</p>
+<table><thead><tr><th>Setting</th><th>Example/default</th><th>Guidance</th></tr></thead><tbody>
+<tr><td><code>project_name</code></td><td><code>kiwi-ocr</code></td><td>Keep the lowercase project prefix unless you need a separate stack.</td></tr>
+<tr><td><code>unique_suffix</code></td><td><code>&quot;&quot;</code></td><td>Leave empty when using <code>deploy.ps1</code>; the script chooses and remembers a suffix for the stack.</td></tr>
+<tr><td><code>location</code></td><td><code>australiaeast</code></td><td>Choose an Azure region available to your subscription and required services.</td></tr>
+<tr><td><code>storage_containers</code></td><td><code>[&quot;vikas-samples&quot;]</code></td><td>This is the private input container and becomes the Function&#x27;s binder allow-list.</td></tr>
+<tr><td><code>create_foundry_aiservices</code></td><td><code>true</code></td><td>Creates the current Foundry AIServices/project shape.</td></tr>
+<tr><td><code>create_classic_foundry_hub</code></td><td><code>false</code></td><td>Leave off for the current next-generation Foundry path.</td></tr>
+</tbody></table>
+<p>Only uncomment and change other values when you know you need them. The Function App&#x27;s storage connection, input allow-list, Python runtime settings and Akahu placeholder are configured by Terraform. <strong>Do not add the real Akahu API key to this file.</strong> <code>terraform.tfvars</code> is local and gitignored.</p>
+<h2>3. Plan, review, and deploy</h2>
+<p>Stay in <code>infra/terraform</code>. First create and review the plan:</p>
+<pre><code class="language-powershell">.\deploy.ps1 -Action plan</code></pre>
+<p>The command initializes Terraform, validates the configuration, resolves the stack suffix and writes <code>tfplan</code>. Read the plan output. Confirm it targets the intended subscription and resources; stop if it proposes unexpected deletions or replacements.</p>
+<p>When the plan is correct, apply it:</p>
+<pre><code class="language-powershell">.\deploy.ps1 -Action apply</code></pre>
+<p>Type <code>yes</code> only after confirming the target and plan. This action applies the saved plan and then:</p>
+<ol>
+<li>Publishes the Python Function App from <code>function_app/</code> using Azure Functions Core Tools and the configured remote build.</li>
+<li>Generates the environment-specific OpenAPI file <code>foundry/openapi-servicing-&lt;suffix&gt;.json</code> with the deployed Function URL.</li>
+<li>Checks that Azure has indexed the three functions: <code>assess_with_akahu</code>, <code>compute_summary_http</code>, and <code>render_report</code>.</li>
+<li>Prints deployment outputs and the next Foundry setup steps.</li>
+</ol>
+<p>For a guided one-command run, <code>.\deploy.ps1 -Action all</code> runs init, validate and plan before asking for approval, then runs the same deployment pipeline. It also stops if the plan would delete or replace resources unless that is explicitly allowed.</p>
+<blockquote><p>The generated OpenAPI file contains an environment-specific URL. Use that generated file in Foundry; do not upload the repository template <code>foundry/openapi-servicing.json</code> and do not commit generated <code>openapi-servicing-*.json</code> files.</p></blockquote>
+<h2>4. Set the Akahu Apply key in Azure Portal</h2>
+<p>This is a required one-time setup for each Function App. Terraform intentionally creates the placeholder <code>REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY</code> and ignores later changes to this setting so it will not overwrite the key you enter in Azure.</p>
+<ol>
+<li>In Azure Portal, open the deployed <strong>Function App</strong>. For the app shown in the screenshot, that is <code>kiwi-ocr-func-hsl1v0</code>; for another deployment, use the <code>function_app_name</code> printed by Terraform.</li>
+<li>Open <strong>Settings → Environment variables → App settings</strong>.</li>
+<li>Find <code>AKAHU_APPLY_API_KEY</code>. If it exists, edit that row. If it does not, select <strong>Add</strong> and use the exact name <code>AKAHU_APPLY_API_KEY</code>.</li>
+<li>In <strong>Value</strong>, replace the placeholder with the real key issued for your Akahu Apply account.</li>
+<li>Select <strong>Apply/Save</strong> in the portal and confirm the change. Wait for the Function App to finish restarting before testing.</li>
+</ol>
+<figure><img src="assets/azure-function-akahu-api-key.png" alt="Azure Portal: Function App app settings showing the AKAHU_APPLY_API_KEY setting. The value remains hidden." loading="lazy"><figcaption>Azure Portal: Function App app settings showing the AKAHU_APPLY_API_KEY setting. The value remains hidden.</figcaption></figure>
+<p><em>The supplied screenshot shows where the setting appears. Keep the value hidden; do not select “Show values” while capturing or sharing screenshots.</em></p>
+<p>The application returns an explicit error if this setting is missing or still contains a placeholder. New Terraform-created Function Apps also receive <code>STATEMENTS_STORAGE_CONNECTION_STRING</code> and <code>EXTRACT_ALLOWED_BINDERS</code> from Terraform. If you attach the code to an existing Function App, confirm both settings are already present.</p>
+<h2>5. Connect Microsoft Foundry to the Function App</h2>
+<p>The agent and its OpenAPI connection are portal steps; Terraform cannot create or attach them.</p>
+<ol>
+<li>Open <a href="https://ai.azure.com">Microsoft Foundry</a> and open the project created by this deployment (or the existing project you intend to use).</li>
+<li>Create or open the assessment agent. Use a model deployment available to that project and compatible with OpenAPI tools. Turn <strong>Code Interpreter off</strong>, as required by the agent instructions.</li>
+<li>Add an <strong>OpenAPI 3.0</strong> tool and upload the generated file from step 3: <code>foundry/openapi-servicing-&lt;suffix&gt;.json</code>.</li>
+<li>Create a <strong>Project connection</strong> for Function App authentication. Use the Function App <strong>Host key named `default`</strong> and configure the header name as <code>x-functions-key</code>. Do not use the <code>_master</code> key, and do not paste the key into the OpenAPI file.</li>
+<li>Select that Project connection on the OpenAPI tool.</li>
+<li>Paste the full contents of <code>foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt</code> into the agent&#x27;s Instructions, then save/publish the agent version.</li>
+<li>Start a <strong>new Foundry chat</strong> after changing the tool or instructions so it uses the current agent version.</li>
+</ol>
+<p>To retrieve the Function Host key for the Project connection, either use <strong>Function App → App keys → Host keys → default</strong> in the portal, or run this from PowerShell after substituting the values printed by Terraform:</p>
+<pre><code class="language-powershell">az functionapp keys list `
+  --name &quot;&lt;function-app-name&gt;&quot; `
+  --resource-group &quot;&lt;resource-group-name&gt;&quot; `
+  --query &quot;functionKeys.default&quot; `
+  --output tsv</code></pre>
+<p>This command prints a secret. Paste it only into the Foundry Project connection; do not send it in chat, email, screenshots, or source control. This Function Host key is <strong>different from</strong> <code>AKAHU_APPLY_API_KEY</code>.</p>
+<h2>6. Upload a case and run an assessment</h2>
+<ol>
+<li>In the configured private Blob input container (normally <code>vikas-samples</code>), create a separate folder for one case, such as <code>case-2026-001/</code>.</li>
+<li>Upload only that case&#x27;s bank statement PDFs to the folder. The folder must be inside a container listed in <code>storage_containers</code> / <code>EXTRACT_ALLOWED_BINDERS</code>; do not make the container public.</li>
+<li>In a <strong>new Foundry chat</strong>, provide the binder, case-specific prefix and actual assessment date. For example, replace the date with the date you want used:</li>
+</ol>
+<pre><code class="language-text">Please assess the statements in binder vikas-samples, case folder case-2026-001. Use assessment_date YYYY-MM-DD. Return both the Excel workbook and HTML report.</code></pre>
+<p>The current flow uses <code>assess_with_akahu</code> to submit the case PDFs to Akahu Apply. If Akahu is still processing, the tool returns <code>status: processing</code> and an <code>application_id</code>. The agent waits 20 seconds and resumes the <strong>same</strong> application, using the same <code>application_id</code> and date and <code>report_id</code> if returned. It must not upload the PDFs again or start a second application. The agent makes at most six resume calls in one turn; if the report is still processing, ask it to resume later with that same application ID.</p>
+<p>When the tool returns <code>ready_for_classification</code>, it stores the batch and returns a <code>batch_id</code> plus any unresolved merchant worklist. The agent classifies that worklist, calls <code>compute_summary</code>, then calls <code>render_report</code> with <code>format: &quot;both&quot;</code>. The final response contains the Excel and HTML report links.</p>
+<p><strong>The current Akahu path does not use Azure AI Document Intelligence or AI Search.</strong> Do not use the legacy <code>/api/extract_and_normalize</code> route; it is not part of the current Function App.</p>
+<h2>7. Confirm deployment and troubleshoot</h2>
+<p>The <code>apply</code> pipeline verifies function indexing. You can also inspect it with:</p>
+<pre><code class="language-powershell">$functionApp = terraform output -raw function_app_name
+$resourceGroup = terraform output -raw resource_group_name
+az functionapp function list `
+  --name $functionApp `
+  --resource-group $resourceGroup `
+  --query &quot;[].name&quot; `
+  --output table</code></pre>
+<p>Expected function names are <code>assess_with_akahu</code>, <code>compute_summary_http</code>, and <code>render_report</code>. The public HTTP paths are <code>/api/assess_with_akahu</code>, <code>/api/compute_summary</code>, and <code>/api/render_report</code>.</p>
+<table><thead><tr><th>Message or symptom</th><th>What to check</th></tr></thead><tbody>
+<tr><td><code>AKAHU_APPLY_API_KEY is not configured</code></td><td>Add the exact app setting in step 4, save it, and wait for the restart.</td></tr>
+<tr><td><code>still contains the setup placeholder</code></td><td>Replace <code>REPLACE_WITH_YOUR_AKAHU_APPLY_API_KEY</code> with the real Akahu Apply key.</td></tr>
+<tr><td>Deployment verification says an expected function is missing</td><td>Check the publish output and wait for host indexing; rerun the function list command. Check App Service logs and confirm Terraform&#x27;s Python remote-build settings remain enabled.</td></tr>
+<tr><td>Foundry gets 401/403</td><td>Update the Project connection with the Function App Host <code>default</code> key in <code>x-functions-key</code>, then make sure the OpenAPI tool is actually using that connection.</td></tr>
+<tr><td>Foundry gets 404</td><td>Upload the generated OpenAPI file for this deployment, not the template; confirm its server URL ends in <code>/api</code> and the functions are indexed.</td></tr>
+<tr><td>No statement PDFs found</td><td>Check the private container, exact case folder prefix, <code>.pdf</code> extensions, and <code>EXTRACT_ALLOWED_BINDERS</code>.</td></tr>
+<tr><td>Akahu still reports processing</td><td>Wait the returned 20 seconds and resume using the same <code>application_id</code>; do not create another application.</td></tr>
+</tbody></table>
+<p>To inspect recent Function App logs:</p>
+<pre><code class="language-powershell">az functionapp log tail --name $functionApp --resource-group $resourceGroup</code></pre>
+<h2>8. Updating the Function code later</h2>
+<p>If only the Python Function code changed and there is already a valid Terraform state and plan, publish it with:</p>
+<pre><code class="language-powershell">Set-Location .\infra\terraform
+.\deploy.ps1 -Action deploy-functions</code></pre>
+<p>If the OpenAPI schema also changed, regenerate it and re-upload the generated file to the Foundry tool:</p>
+<pre><code class="language-powershell">.\deploy.ps1 -Action generate-openapi</code></pre>
+<p>If only the agent prompt changed, update the agent Instructions and start a new chat; publishing the Function App is not needed.</p>
+<h2>Keep credentials and deployment files private</h2>
+<ul>
+<li>Never put <code>AKAHU_APPLY_API_KEY</code> or the Function Host key in Git, OpenAPI JSON, <code>terraform.tfvars</code>, <code>.env</code>, or a chat prompt.</li>
+<li>Do not commit <code>terraform.tfvars</code>, Terraform state, <code>tfplan</code>, local settings, or generated environment-specific OpenAPI files. The repository <code>.gitignore</code> excludes these.</li>
+<li>Treat Terraform state as sensitive because it can contain Azure resource credentials and app settings.</li>
+<li>Keep applicant PDFs in private, access-controlled Blob containers. Do not commit statements, exported reports, or applicant data.</li>
+</ul>
+<h2>Reference files</h2>
+<ul>
+<li><a href="../infra/terraform/deploy.ps1">Terraform deployment wrapper</a></li>
+<li><a href="../infra/terraform/terraform.tfvars.example">Terraform settings example</a></li>
+<li><a href="../foundry/openapi-servicing.json">Foundry OpenAPI template</a> — template only; deploy generates the file to upload.</li>
+<li><a href="../foundry/PASTE-THIS-INTO-FOUNDRY-AGENT-INSTRUCTIONS.txt">Foundry agent instructions</a></li>
+<li><a href="../foundry/HOW_TO_HANG_TOOLS.md">Foundry tool setup notes</a></li>
+<li><a href="https://learn.microsoft.com/cli/azure/install-azure-cli-windows">Azure CLI installation</a></li>
+<li><a href="https://learn.microsoft.com/azure/azure-functions/functions-run-local">Azure Functions Core Tools</a></li>
+<li><a href="https://developer.hashicorp.com/terraform/install">Terraform installation</a></li>
+</ul>
+<div class="footer">Kiwi Knowledge Bill OCR · Azure Functions + Akahu Apply deployment guide · 27 October 2026</div></main></body></html>
