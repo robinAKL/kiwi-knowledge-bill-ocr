@@ -21,6 +21,7 @@ venv/
 fixtures/samples/
 *.xlsx
 *.png
+!docs/assets/azure-function-akahu-api-key.png
 out/
 
 # Merchant memory contains reusable public outflow brands only. The builder
@@ -52,3 +53,7 @@ override.tf.json
 # Generated OpenAPI specs (environment-specific)
 foundry/openapi-servicing-*.json
 !foundry/openapi-servicing.json
+
+# Scratch output from running the pipeline on real statements: PDFs, canonical
+# batches and classifications all carry applicant PII. Never commit.
+tmp/
