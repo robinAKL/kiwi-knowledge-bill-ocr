@@ -1165,19 +1165,7 @@ def unclassified_merchants(joined: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) -> dict[str, Any]:
     txns = canonical.get("transactions") or []
-    # Akahu's saved per-transaction decisions are the default. Agent merchant
-    # decisions fill unresolved rows, while an explicit transaction_id from
-    # the Agent remains a deliberate row-level correction.
-    akahu_rows = canonical.get("akahu_classifications") or []
-    if akahu_rows:
-        tagged_akahu = [dict(row, _classification_source="akahu") for row in akahu_rows]
-        akahu_by_id = _index_classifications({"classifications": tagged_akahu}, txns)
-        model_by_id = _index_classifications(
-            classifications, txns, protected_ids=set(akahu_by_id)
-        )
-        by_id = {**akahu_by_id, **model_by_id}
-    else:
-        by_id = _index_classifications(classifications, txns)
+    by_id = _index_classifications(classifications, txns)
     accounts = canonical.get("accounts") or []
     assessment_date = canonical.get("assessment_date") or classifications.get("assessment_date")
     memory = (
@@ -1274,7 +1262,7 @@ def compute_summary(canonical: dict[str, Any], classifications: dict[str, Any]) 
                 "reason": reason,
                 "classified": classified,
                 "classification_source": source,
-                "confidence": cls.get("confidence") if source in {"model", "akahu"} else None,
+                "confidence": cls.get("confidence") if source == "model" else None,
                 "utility_type": cls.get("utility_type"),
                 "insurance_type": cls.get("insurance_type"),
                 "income_type": cls.get("income_type"),

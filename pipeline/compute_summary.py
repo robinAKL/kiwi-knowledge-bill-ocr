@@ -2,7 +2,7 @@
 """Re-export of the calc engine that actually ships.
 
 There used to be two byte-identical copies of this module: this one, which the
-tests imported, and `function_app/compute_summary.py`, which the Function App
+tests imported, and `assessor/compute_summary.py`, which the Function App
 deploys. Identical copies drift the moment someone edits one of them — and the
 failure is silent in the worst direction, because the tests keep passing
 against a file that is not the file in production.
@@ -16,7 +16,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "function_app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "assessor"))
 
 from compute_summary import *  # noqa: F401,F403,E402
 from compute_summary import (  # noqa: F401,E402  - explicit for static checkers

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "function_app"))
+sys.path.insert(0, str(ROOT / "assessor"))
 
 from extract_normalize import (  # noqa: E402
     ExtractionError,
@@ -177,6 +177,9 @@ print("== helpers ==")
 check("parse_money 4,820.00", parse_money("4,820.00"), 4820.0)
 check("parse_money $6,000.00", parse_money("$6,000.00"), 6000.0)
 check("parse_money blank", parse_money(""), None)
+check("parse_money 3200.00 without a comma", parse_money("3200.00"), 3200.0)
+check("parse_money -1074.90", parse_money("-1074.90"), -1074.9)
+check("parse_money 12", parse_money("12"), 12.0)
 try:
     parse_money("4,.00")
     check_true("parse_money rejects mangled '4,.00'", False, "no error raised")
@@ -434,107 +437,135 @@ check(
     False,
 )
 
-print("\n== file_urls input path (the contract an agent can actually call) ==")
-import os  # noqa: E402
-from extract_normalize import (  # noqa: E402
-    allowed_host_suffixes, fetch_url, _normalise_url_entry,
-    extract_and_normalize as run_batch,
+print("\n== local extraction: text PDFs from fixtures/samples ==")
+from extract_normalize import analyze_layout, csv_layout, extract_and_normalize as run_batch  # noqa: E402
+
+# The sample PDFs are generated (fixtures/generate_fixtures.py) and not
+# committed; without them the PDF checks are skipped, not failed.
+SAMPLES = ROOT / "fixtures" / "samples"
+if not (SAMPLES / "ANZ-everyday-FAKE-2026-07.pdf").is_file():
+    print("  SKIP  sample PDFs missing; run python fixtures/generate_fixtures.py")
+_pdf = {
+    p.name: run_batch([(p.name, p.read_bytes())], ASSESSMENT)
+    for p in sorted(SAMPLES.glob("*.pdf"))
+}
+for name, result in _pdf.items():
+    check_true(f"{name} reads with no errors", not result["errors"], result["errors"])
+    check_true(f"{name} yields postings", any(t["direction"] != "info" for t in result["transactions"]))
+
+if _pdf:
+    _anz = _pdf["ANZ-everyday-FAKE-2026-07.pdf"]
+    check("ANZ PDF institution", _anz["accounts"][0]["institution"], "ANZ")
+    check("ANZ PDF opening balance", _anz["accounts"][0].get("opening_balance"), 2410.22)
+    check("ANZ PDF closing balance", _anz["accounts"][0].get("closing_balance"), 3186.47)
+    _anz_net = round(sum(
+        t["amount"] if t["direction"] == "inflow" else -t["amount"]
+        for t in _anz["transactions"] if t["direction"] != "info"
+    ), 2)
+    check("ANZ PDF postings reconcile opening to closing", _anz_net, round(3186.47 - 2410.22, 2))
+    check("ASB PDF is a credit card", _pdf["ASB-visa-FAKE-2026-05.pdf"]["accounts"][0]["account_type"], "credit_card")
+    check("Westpac PDF is a credit card", _pdf["Westpac-mastercard-FAKE-2026-07.pdf"]["accounts"][0]["account_type"], "credit_card")
+
+# A PDF with pages but no text layer, which is what a scan looks like.
+_BLANK_PDF = (
+    b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n"
+    b"trailer<</Root 1 0 R>>\n%%EOF\n"
 )
-
-check("bare URL string accepted", _normalise_url_entry("https://x/y/a.pdf"), (None, "https://x/y/a.pdf"))
-check("object form accepted", _normalise_url_entry({"filename": "anz.pdf", "url": "https://x/a.pdf"}),
-      ("anz.pdf", "https://x/a.pdf"))
-for bad, label in [({"filename": "a.pdf"}, "object with no url"), (42, "non-string non-object")]:
-    try:
-        _normalise_url_entry(bad)
-        check_true(f"rejects {label}", False, "no error raised")
-    except ExtractionError:
-        check_true(f"rejects {label}", True)
-# SSRF: these URLs arrive from a model, which took them from a user message.
-# Without an allowlist this function hands out the app's managed-identity token.
-SSRF_CASES = [
-    ("file:///etc/passwd",                                   "non-https scheme"),
-    ("http://rgkiwidemo88cf.blob.core.windows.net/a.pdf",    "plain http even on an allowed host"),
-    ("https://169.254.169.254/metadata/identity/oauth2/token", "IMDS metadata endpoint"),
-    ("https://127.0.0.1/a.pdf",                              "loopback"),
-    ("https://10.0.0.5/a.pdf",                               "private range"),
-    ("https://evil.example.com/a.pdf",                       "host outside the allowlist"),
-    ("https:///a.pdf",                                       "no host"),
-]
-for bad_url, label in SSRF_CASES:
-    try:
-        fetch_url(bad_url, timeout=5)
-        check_true(f"blocks {label}", False, "no error raised")
-    except ExtractionError:
-        check_true(f"blocks {label}", True)
-    except Exception as exc:  # a network error would mean the guard did not fire first
-        check_true(f"blocks {label}", False, f"wrong error {type(exc).__name__}: {exc}")
-
-check("allowlist default", allowed_host_suffixes(), (".blob.core.windows.net",))
-os.environ["EXTRACT_URL_ALLOWED_HOSTS"] = "files.example.com,.blob.core.windows.net"
-check("allowlist honours env override", allowed_host_suffixes(),
-      ("files.example.com", ".blob.core.windows.net"))
-del os.environ["EXTRACT_URL_ALLOWED_HOSTS"]
-
 try:
-    run_batch(None, ASSESSMENT, file_urls=None)
-    check_true("no files and no file_urls is an error", False, "no error raised")
+    analyze_layout(_BLANK_PDF, "scan.pdf")
+    check_true("a PDF with no text layer is refused", False, "no error raised")
 except ExtractionError as exc:
-    check_true("no files and no file_urls is an error", True)
-    print(f"        -> {exc}")
-
-print("\n== binder input path (no URL, no credential leaves the server) ==")
-from extract_normalize import validate_binder, allowed_binders  # noqa: E402
-
-os.environ["EXTRACT_ALLOWED_BINDERS"] = "vikas-samples"
-check("valid container name accepted", validate_binder("vikas-samples"), "vikas-samples")
-check("uppercase is normalised", validate_binder("Vikas-Samples"), "vikas-samples")
-for bad, label in [
-    ("../etc",              "path traversal"),
-    ("vikas/samples",       "slash"),
-    ("ab",                  "too short"),
-    ("a" * 64,              "too long"),
-    ("vikas--samples",      "double hyphen"),
-    ("-vikas",              "leading hyphen"),
-    ("vikas_samples",       "underscore"),
-    ("",                    "empty"),
+    check_true("a PDF with no text layer is refused", "no text layer" in str(exc), exc)
+for content, name, label in [
+    (b"\xff\xd8\xff\xe0 photo", "statement.jpg", "a photo"),
+    (b"hello", "notes.txt", "a text file"),
 ]:
     try:
-        validate_binder(bad)
-        check_true(f"rejects {label}", False, f"accepted {bad!r}")
-    except ExtractionError:
-        check_true(f"rejects {label}", True)
+        analyze_layout(content, name)
+        check_true(f"{label} is refused with a reason", False, "no error raised")
+    except ExtractionError as exc:
+        check_true(f"{label} is refused with a reason", True)
+        print(f"        -> {exc}")
 
-# Fail-closed: a missing allowlist is a misconfiguration, not permission.
-_saved = os.environ.pop("EXTRACT_ALLOWED_BINDERS", None)
-try:
-    allowed_binders()
-    check_true("unset allowlist refuses every binder", False, "no error raised")
-except ExtractionError:
-    check_true("unset allowlist refuses every binder", True)
-try:
-    validate_binder("azure-webjobs-secrets")
-    check_true("unset allowlist blocks the secrets container", False, "accepted it")
-except ExtractionError:
-    check_true("unset allowlist blocks the secrets container", True)
-if _saved is not None:
-    os.environ["EXTRACT_ALLOWED_BINDERS"] = _saved
+print("\n== local extraction: bank CSV exports ==")
 
-os.environ["EXTRACT_ALLOWED_BINDERS"] = "vikas-samples,client-binders"
-check("allowlist honours env", allowed_binders(), ("vikas-samples", "client-binders"))
-check("allowlisted binder passes", validate_binder("vikas-samples"), "vikas-samples")
-try:
-    validate_binder("some-other-container")
-    check_true("blocks a binder outside the allowlist", False, "no error raised")
-except ExtractionError:
-    check_true("blocks a binder outside the allowlist", True)
-del os.environ["EXTRACT_ALLOWED_BINDERS"]
 
+def _csv(text: str, name: str):
+    return run_batch([(name, text.encode("utf-8"))], ASSESSMENT)
+
+
+asb_csv = _csv(
+    "Created date / time : 02 September 2026 / 09:00:00\n"
+    "Bank 12; Branch 3000; Account 0123456-50 (Streamline)\n"
+    "From date 20260601\nTo date 20260630\n\n"
+    "Date,Unique Id,Tran Type,Cheque Number,Payee,Memo,Amount\n"
+    "2026/06/02,1,D/C,,ACME NZ LTD,SALARY,3200.00\n"
+    "2026/06/03,2,EFTPOS,,PAK N SAVE GLENFIELD,4835-****-****-1234,-152.40\n"
+    "2026/06/05,3,D/D,,MERIDIAN ENERGY,,-180.00\n"
+    "2026/06/09,4,TFR OUT,,SAVINGS,,-500.00\n",
+    "ASB-export-0123456.csv",
+)
+check_true("ASB CSV reads with no errors", not asb_csv["errors"], asb_csv["errors"])
+check("ASB CSV institution from file name", asb_csv["accounts"][0]["institution"], "ASB")
+_asb = {t["description"]: t for t in asb_csv["transactions"]}
+check("salary is an inflow", _asb["ACME NZ LTD DIRECT CREDIT"]["direction"], "inflow")
+check("salary amount", _asb["ACME NZ LTD DIRECT CREDIT"]["amount"], 3200.0)
+check("supermarket is an outflow", _asb["PAK N SAVE GLENFIELD"]["direction"], "outflow")
+check("direct debit keeps its marker", "MERIDIAN ENERGY DIRECT DEBIT" in _asb, True)
+check("transfer written as the bank does", "TFR TO SAVINGS" in _asb, True)
+check("dates are ISO", _asb["PAK N SAVE GLENFIELD"]["date"], "2026-06-03")
+
+kb_csv = _csv(
+    "Account number,Date,Memo/Description,Source Code (payment type),TP ref,TP part,TP code,"
+    "OP ref,OP part,OP code,OP name,OP Bank Account Number,Amount (credit),Amount (debit),Amount,Balance\n"
+    "38-9000-0123456-00,01-06-2026,COUNTDOWN PONSONBY ;,POS,,,,,,,,,,45.10,-45.10,954.90\n"
+    "38-9000-0123456-00,02-06-2026,WINZ ;,DC,,,,,,,,,120.00,,120.00,1074.90\n",
+    "Kiwibank-everyday.csv",
+)
+check_true("Kiwibank CSV reads with no errors", not kb_csv["errors"], kb_csv["errors"])
+_kb = sorted(kb_csv["transactions"], key=lambda t: t["date"])
+check("separate debit column is an outflow", (_kb[0]["direction"], _kb[0]["amount"]), ("outflow", 45.1))
+check("separate credit column is an inflow", (_kb[1]["direction"], _kb[1]["amount"]), ("inflow", 120.0))
+check("balance column carried", _kb[1].get("balance"), 1074.9)
+
+card_csv = _csv(
+    "Date,Amount,Other Party,Description,Reference,Particulars,Analysis Code\n"
+    "03/07/2026,25.99,NETFLIX.COM,,,,\n"
+    "10/07/2026,-400.00,PAYMENT THANK YOU,,,,\n"
+    "12/07/2026,61.20,Z ENERGY TAKAPUNA,,,,\n",
+    "Westpac-mastercard-export.csv",
+)
+check_true("card CSV reads with no errors", not card_csv["errors"], card_csv["errors"])
+check("card CSV is a credit card", card_csv["accounts"][0]["account_type"], "credit_card")
+_card = {t["description"]: t["direction"] for t in card_csv["transactions"]}
+check("card purchase (positive here) is an outflow", _card["NETFLIX.COM"], "outflow")
+check("card payment (negative here) is an inflow", _card["PAYMENT THANK YOU"], "inflow")
+
+nosign = csv_layout(
+    b"Date,Amount,Other Party\n03/07/2026,-25.99,NETFLIX.COM\n", "Westpac-mastercard-2.csv"
+)
+check_true("card CSV with no payment row says the sign was assumed", bool(nosign["warnings"]), nosign)
+
+mixed = run_batch(
+    [
+        ("Kiwibank-everyday.csv", kb_csv and (
+            b"Date,Payee,Amount\n01/06/2026,COUNTDOWN,-10.00\n"
+        )),
+        ("broken.csv", b"just,some,words\n"),
+    ],
+    ASSESSMENT,
+)
+check("one unreadable file does not block the other", len(mixed["transactions"]), 1)
+check_true("the unreadable file is reported", any("broken.csv" in e for e in mixed["errors"]), mixed["errors"])
+_rejected = [a for a in mixed["accounts"] if a.get("is_statement") is False]
+check("the unreadable file is a rejected account", [a["source_file"] for a in _rejected], ["broken.csv"])
 try:
-    run_batch(None, ASSESSMENT, file_urls=None, binder=None)
-    check_true("no binder, no urls, no files is an error", False, "no error raised")
+    run_batch([], ASSESSMENT)
+    check_true("no files is an error", False, "no error raised")
 except ExtractionError as exc:
-    check_true("no binder, no urls, no files is an error", True)
+    check_true("no files is an error", True)
     print(f"        -> {exc}")
 
 print("\n== schema conformance ==")

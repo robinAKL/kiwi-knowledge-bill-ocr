@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Build lender-assessment.xlsx from compute_summary JSON. No Azure imports."""
+"""Build lender-assessment.xlsx from compute_summary JSON. """
 
 from __future__ import annotations
 
@@ -331,7 +331,7 @@ def build_workbook(summary: dict[str, Any], applicant: dict[str, Any] | None = N
 
     ws = wb.create_sheet("_README")
     ws.append(["Block", "Source"])
-    ws.append(["Applicant / accounts / document index / conduct", "Akahu Apply + compute_summary"])
+    ws.append(["Applicant / accounts / document index / conduct", "Local statement extraction + compute_summary"])
     ws.append(["Part 1-5 figures", "compute_summary"])
     ws.append(["Classification", "model; no arithmetic"])
     ws.append(["MODEL DRAFT", "A human underwriter signs this off"])

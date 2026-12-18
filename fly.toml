@@ -1,0 +1,24 @@
+# Fly.io app for the statement assessor.
+#
+# Private by design: there is no [http_service], so Fly gives the app no
+# public address. Reach it from your own computer with
+#   fly proxy 8080:8080 -a <app-name>
+# and open http://localhost:8080. See README "Run on Fly.io".
+
+app = "kiwi-assessor"          # change to the name you create with `fly apps create`
+primary_region = "syd"
+
+[build]
+
+[env]
+  DATA_DIR = "/data"
+  HOST = "::"
+  PORT = "8080"
+
+[[mounts]]
+  source = "assessor_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

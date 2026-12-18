@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statement assessor</title>
+<style>
+  :root {
+    --ink: #1d2430; --muted: #5d6675; --line: #dde2ea; --bg: #f6f7f9; --card: #fff;
+    --accent: #1f5fbf; --accent-ink: #fff; --ok: #1d7a46; --warn: #a15c00; --bad: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 16px 24px; background: var(--card); border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 16px; }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { color: var(--muted); }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 60px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; margin-bottom: 18px; }
+  section.locked { opacity: .45; pointer-events: none; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  h2 .step { display: inline-block; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); text-align: center; font-size: 12px; line-height: 22px; margin-right: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  label { color: var(--muted); }
+  input[type=date], input[type=search], select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); }
+  textarea { width: 100%; min-height: 90px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; position: sticky; top: 0; background: var(--card); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .sample { color: var(--muted); font-size: 12px; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.saved { border-color: var(--ok); color: var(--ok); }
+  .badge.memory, .badge.payer_name, .badge.pattern { border-color: var(--accent); color: var(--accent); }
+  .msg { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: #eef3fb; }
+  .msg.bad { background: #fdecea; color: var(--bad); }
+  .msg.warn { background: #fff4e0; color: var(--warn); }
+  .stats { color: var(--muted); }
+  .tablewrap { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+  tr.todo td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+  .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .figure { border: 1px solid var(--line); border-radius: 6px; padding: 10px; }
+  .figure b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Statement assessor</h1>
+  <span>Runs on this server only. No statement leaves it.</span>
+</header>
+<main>
+
+<section id="s-upload">
+  <h2><span class="step">1</span>Upload statements</h2>
+  <div class="row">
+    <label for="date">Assessment date</label>
+    <input type="date" id="date">
+    <input type="file" id="files" multiple accept=".pdf,.csv">
+    <button id="read">Read statements</button>
+  </div>
+  <p class="stats">Bank CSV exports or downloaded PDF statements. Scanned PDFs and photos cannot be read.</p>
+  <div id="upload-out"></div>
+</section>
+
+<section id="s-review" class="locked">
+  <h2><span class="step">2</span>Review classifications</h2>
+  <div class="row">
+    <label><input type="checkbox" id="only-todo" checked> Only merchants that still need a decision</label>
+    <input type="search" id="filter" placeholder="Filter merchants">
+    <span class="stats" id="review-stats"></span>
+    <a href="/guide" target="_blank" rel="noopener">Classification guide</a>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr>
+        <th>Merchant</th><th>In / out</th><th class="num">Rows</th><th class="num">Total $</th>
+        <th>Category</th><th>Subtype</th><th>Business?</th><th>Source</th>
+      </tr></thead>
+      <tbody id="worklist"></tbody>
+    </table>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="save">Save decisions</button>
+    <span class="stats" id="save-out"></span>
+  </div>
+</section>
+
+<section id="s-compute" class="locked">
+  <h2><span class="step">3</span>Compute</h2>
+  <button id="compute">Compute summary</button>
+  <div id="compute-out"></div>
+</section>
+
+<section id="s-report" class="locked">
+  <h2><span class="step">4</span>Report</h2>
+  <label for="commentary">Assessor commentary (added to the Part 5 sheet of the workbook)</label>
+  <textarea id="commentary" placeholder="Observations for the underwriter. Use figures from the summary only."></textarea>
+  <div class="row" style="margin-top:10px">
+    <label><input type="checkbox" id="remember" checked> Teach merchant memory the public brands confirmed in this file</label>
+    <button id="report">Create Excel and HTML report</button>
+  </div>
+  <div id="report-out"></div>
+</section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { meta: null, batch: null, rows: [], summaryId: null };
+
+function esc(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function money(n) { return Number(n || 0).toLocaleString("en-NZ", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function message(el, text, kind = "") { el.insertAdjacentHTML("beforeend", `<div class="msg ${kind}">${esc(text)}</div>`); }
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
+  return body;
+}
+
+async function init() {
+  state.meta = await api("/api/meta");
+  $("date").value = state.meta.today;
+  const saved = new URLSearchParams(location.search).get("batch");
+  if (saved) {
+    try { showBatch(await api(`/api/batches/${encodeURIComponent(saved)}`)); }
+    catch (err) { message($("upload-out"), err.message, "bad"); }
+  }
+}
+
+$("read").onclick = async () => {
+  const out = $("upload-out");
+  out.innerHTML = "";
+  const files = $("files").files;
+  if (!files.length) return message(out, "Choose at least one CSV or PDF file.", "bad");
+  const form = new FormData();
+  form.append("assessment_date", $("date").value);
+  for (const file of files) form.append("files", file);
+  $("read").disabled = true;
+  try {
+    const batch = await api("/api/assessments", { method: "POST", body: form });
+    history.replaceState(null, "", `?batch=${batch.batch_id}`);
+    showBatch(batch);
+  } catch (err) {
+    message(out, err.message, "bad");
+  } finally {
+    $("read").disabled = false;
+  }
+};
+
+function showBatch(batch) {
+  state.batch = batch;
+  const out = $("upload-out");
+  out.innerHTML = "";
+  const rows = batch.accounts.map((a) => `<tr>
+      <td>${esc(a.source_file)}</td><td>${esc(a.institution)}</td><td>${esc(a.account_type)}</td>
+      <td>${esc(a.period_start)} to ${esc(a.period_end)}</td>
+      <td>${a.is_statement ? "Read" : `<span style="color:var(--bad)">Rejected: ${esc(a.reject_reason)}</span>`}</td></tr>`).join("");
+  out.insertAdjacentHTML("beforeend", `<table><thead><tr><th>File</th><th>Bank</th><th>Account</th><th>Period</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`);
+  message(out, `${batch.transaction_count} transactions read. Batch ${batch.batch_id} (bookmark this page to come back to it).`);
+  for (const w of batch.warnings) message(out, w, "warn");
+  state.rows = batch.worklist.map((r) => {
+    const pick = r.saved || r.suggestion || {};
+    return {
+      ...r,
+      category: pick.category || "",
+      subtype: pick.utility_type || pick.insurance_type || "",
+      is_business: pick.is_business || "no",
+      source: r.saved ? "saved" : (r.suggestion ? r.suggestion.source : ""),
+      reason: (r.saved && r.saved.reason) || (r.suggestion && r.suggestion.reason) || "",
+    };
+  });
+  $("s-review").classList.remove("locked");
+  $("s-compute").classList.remove("locked");
+  renderWorklist();
+}
+
+function categorySelect(row, index) {
+  const groups = state.meta.category_groups.map((g) =>
+    `<optgroup label="${esc(g.label)}">${g.categories.map((c) =>
+      `<option value="${c}" ${c === row.category ? "selected" : ""}>${c.replaceAll("_", " ")}</option>`).join("")}</optgroup>`).join("");
+  return `<select data-i="${index}" data-f="category"><option value="">Choose...</option>${groups}</select>`;
+}
+
+function subtypeSelect(row, index) {
+  const options = row.category === "utilities" ? state.meta.utility_types
+    : row.category === "insurance" ? state.meta.insurance_types : null;
+  if (!options) return "";
+  return `<select data-i="${index}" data-f="subtype"><option value="">-</option>${options.map((o) =>
+    `<option value="${o}" ${o === row.subtype ? "selected" : ""}>${o.replaceAll("_", " ")}</option>`).join("")}</select>`;
+}
+
+function businessSelect(row, index) {
+  return `<select data-i="${index}" data-f="is_business">${["no", "yes", "review"].map((o) =>
+    `<option value="${o}" ${o === row.is_business ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+}
+
+function renderWorklist() {
+  const onlyTodo = $("only-todo").checked;
+  const filter = $("filter").value.trim().toUpperCase();
+  const html = [];
+  state.rows.forEach((row, i) => {
+    const todo = !row.category || (row.source && row.source !== "saved");
+    if (onlyTodo && !todo) return;
+    if (filter && !row.merchant.includes(filter) && !row.sample_description.toUpperCase().includes(filter)) return;
+    html.push(`<tr class="${row.category ? "" : "todo"}">
+      <td>${esc(row.merchant)}<div class="sample">${esc(row.sample_description)} · ${esc(row.first_date)} to ${esc(row.last_date)}</div></td>
+      <td>${row.direction === "inflow" ? "In" : "Out"}</td>
+      <td class="num">${row.occurrences}</td>
+      <td class="num">${money(row.total_amount)}</td>
+      <td>${categorySelect(row, i)}</td>
+      <td>${subtypeSelect(row, i)}</td>
+      <td>${businessSelect(row, i)}</td>
+      <td>${row.source ? `<span class="badge ${row.source}" title="${esc(row.reason)}">${row.source.replace("_", " ")}</span>` : ""}</td>
+    </tr>`);
+  });
+  $("worklist").innerHTML = html.join("") || `<tr><td colspan="8" class="stats">Nothing to show with this filter.</td></tr>`;
+  const decided = state.rows.filter((r) => r.category).length;
+  const open = state.rows.filter((r) => !r.category).reduce((sum, r) => sum + r.total_amount, 0);
+  $("review-stats").textContent = `${decided} of ${state.rows.length} merchants have a category · $${money(open)} still undecided`;
+}
+
+$("worklist").addEventListener("change", (event) => {
+  const el = event.target;
+  const row = state.rows[Number(el.dataset.i)];
+  if (!row) return;
+  row[el.dataset.f] = el.value;
+  if (el.dataset.f === "category") row.subtype = "";
+  row.source = "edited";
+  row.reason = "reviewer decision";
+  renderWorklist();
+});
+$("only-todo").onchange = renderWorklist;
+$("filter").oninput = renderWorklist;
+
+$("save").onclick = async () => {
+  const decisions = state.rows.filter((r) => r.category).map((r) => ({
+    merchant: r.merchant,
+    direction: r.direction,
+    category: r.category,
+    is_business: r.is_business,
+    utility_type: r.category === "utilities" ? r.subtype || undefined : undefined,
+    insurance_type: r.category === "insurance" ? r.subtype || undefined : undefined,
+    reason: r.source === "edited" || r.source === "saved" ? "reviewer decision" : `reviewer accepted ${r.source}: ${r.reason}`,
+  }));
+  $("save").disabled = true;
+  try {
+    const result = await api(`/api/batches/${state.batch.batch_id}/classifications`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ classifications: decisions }),
+    });
+    state.rows.forEach((r) => { if (r.category) r.source = "saved"; });
+    $("save-out").textContent = `Saved ${result.total} decisions (${result.added} new, ${result.replaced} changed).`;
+    renderWorklist();
+  } catch (err) {
+    $("save-out").textContent = err.message;
+  } finally {
+    $("save").disabled = false;
+  }
+};
+
+$("compute").onclick = async () => {
+  const out = $("compute-out");
+  out.innerHTML = "";
+  const unsaved = state.rows.filter((r) => r.category && r.source !== "saved").length;
+  if (unsaved) message(out, `${unsaved} decisions on the page are not saved yet and are not used. Click "Save decisions" first if you want them counted.`, "warn");
+  $("compute").disabled = true;
+  try {
+    const s = await api(`/api/batches/${state.batch.batch_id}/summary`, { method: "POST" });
+    state.summaryId = s.summary_id;
+    const audit = s.audit || {};
+    out.insertAdjacentHTML("beforeend", `<div class="figures">
+      <div class="figure">Recommended monthly living<b>$${money(s.recommended_monthly_living)}</b></div>
+      <div class="figure">Assessable monthly income<b>$${money(audit.assessable_income_monthly)}</b></div>
+      <div class="figure">Rows with no category<b>${audit.join_miss_rows ?? 0}</b></div>
+      <div class="figure">Rows classified<b>${audit.classified_rows ?? 0}</b></div>
+    </div>`);
+    const part1 = (s.part1 || []).filter((r) => Number(r.monthly_equivalent));
+    if (part1.length) {
+      out.insertAdjacentHTML("beforeend", `<table><thead><tr><th>Part 1 category</th><th class="num">Monthly $</th><th>Basis</th></tr></thead><tbody>${
+        part1.map((r) => `<tr><td>${esc(r.category)}</td><td class="num">${money(r.monthly_equivalent)}</td><td class="sample">${esc(r.notes)}</td></tr>`).join("")}</tbody></table>`);
+    }
+    if (audit.join_miss_rows) message(out, `${audit.join_miss_rows} rows still have no category and are reported as unclear. Go back to step 2 to classify them, or continue and let the underwriter see them as unclear.`, "warn");
+    $("s-report").classList.remove("locked");
+  } catch (err) {
+    message(out, err.message, "bad");
+  } finally {
+    $("compute").disabled = false;
+  }
+};
+
+$("report").onclick = async () => {
+  const out = $("report-out");
+  out.innerHTML = "";
+  $("report").disabled = true;
+  try {
+    const result = await api(`/api/summaries/${state.summaryId}/report`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ format: "both", commentary: $("commentary").value, remember: $("remember").checked }),
+    });
+    out.insertAdjacentHTML("beforeend", `<div class="msg">${result.files.map((f) =>
+      `<a href="${esc(f.download_url)}">${esc(f.filename)}</a> (${Math.round(f.size_bytes / 1024)} KB)`).join(" · ")}</div>`);
+    if (result.memory) message(out, `Merchant memory: ${result.memory.added} new brands, ${result.memory.replaced} updated, ${result.memory.skipped_as_applicant_specific} skipped as applicant-specific. ${result.memory.total} brands remembered.`);
+  } catch (err) {
+    message(out, err.message, "bad");
+  } finally {
+    $("report").disabled = false;
+  }
+};
+
+init().catch((err) => message($("upload-out"), err.message, "bad"));
+</script>
+</body>
+</html>

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Seed function_app/merchant_memory.json from a run an underwriter accepted.
+"""Seed assessor/merchant_memory.json from a run an underwriter accepted.
 
     python pipeline/build_merchant_memory.py CANONICAL.json SUMMARY.json \
-        [--out function_app/merchant_memory.json] [--label "2026-09-17 accepted run"]
+        [--out assessor/merchant_memory.json] [--label "2026-09-17 accepted run"]
 
 CANONICAL is the batch extract_and_normalize stored for the run (it carries
 merchant_normalized, direction and source_file per transaction); SUMMARY is
@@ -33,7 +33,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "function_app"))
+sys.path.insert(0, str(ROOT / "assessor"))
 
 from compute_summary import (  # noqa: E402
     GLOBAL_MEMORY_CATEGORIES,
@@ -211,7 +211,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("canonical")
     ap.add_argument("summary")
-    ap.add_argument("--out", default=str(ROOT / "function_app" / "merchant_memory.json"))
+    ap.add_argument("--out", default=str(ROOT / "assessor" / "merchant_memory.json"))
     ap.add_argument("--label", default="accepted run")
     args = ap.parse_args()
     canonical = json.loads(Path(args.canonical).read_text(encoding="utf-8"))

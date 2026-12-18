@@ -1,0 +1,15 @@
+# Keep applicant data, secrets and local state out of the image build context.
+.git
+.env
+.env.*
+data/
+tmp/
+out/
+infra/
+fixtures/
+specs/
+**/__pycache__
+**/*.pyc
+*.xlsx
+*.pdf
+*.csv

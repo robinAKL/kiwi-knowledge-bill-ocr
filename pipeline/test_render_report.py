@@ -9,7 +9,7 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "function_app"))
+sys.path.insert(0, str(ROOT / "assessor"))
 
 from render_report import build_workbook  # noqa: E402
 

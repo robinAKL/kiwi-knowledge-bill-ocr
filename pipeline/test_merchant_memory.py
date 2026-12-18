@@ -18,7 +18,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "function_app"))
+sys.path.insert(0, os.path.join(ROOT, "assessor"))
 # Appended, not prepended: pipeline/ has its own compute_summary.py shim, and
 # it must not shadow the module that ships.
 sys.path.append(HERE)
@@ -191,7 +191,7 @@ def test_shipped_memory_file_carries_nothing_about_an_applicant():
     """The brand fallback file must carry no applicant information."""
     from extract_normalize import looks_like_payer_name
 
-    raw = json.load(open(os.path.join(ROOT, "function_app", "merchant_memory.json"), encoding="utf-8"))
+    raw = json.load(open(os.path.join(ROOT, "assessor", "merchant_memory.json"), encoding="utf-8"))
     entries = raw["entries"]
     named = [e["key"] for e in entries if looks_like_payer_name(e["key"])]
     assert not named, named

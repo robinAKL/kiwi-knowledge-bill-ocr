@@ -16,7 +16,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "function_app"))
+sys.path.insert(0, os.path.join(ROOT, "assessor"))
 
 from compute_summary import (  # noqa: E402
     UNCLASSIFIED_MERCHANT_CAP,

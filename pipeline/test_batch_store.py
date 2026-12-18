@@ -1,18 +1,25 @@
 # -*- coding: utf-8 -*-
 """Offline checks for the canonical batch store and truncation diagnostics.
 
-No Azure calls: the blob layer is stubbed. What is under test is the id format,
+Storage goes to a throwaway DATA_DIR. What is under test is the id format,
 the refusal to read anything that is not a batch, and whether a truncated
 payload is reported as truncated instead of as a NoneType crash.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "function_app"))
+sys.path.insert(0, str(ROOT / "assessor"))
+sys.path.insert(0, str(ROOT))
+
+# Every batch this suite writes goes to a temporary folder, never ./data.
+_TMP = tempfile.TemporaryDirectory()
+os.environ["DATA_DIR"] = _TMP.name
 
 import extract_normalize as E  # noqa: E402
 
@@ -45,9 +52,9 @@ check("surrounding whitespace tolerated", E.validate_batch_id(f"  {good} ") == g
 for bad, why in [
     ("../etc/passwd", "path traversal"),
     ("vikas-samples", "a container name is not a batch id"),
-    ("azure-webjobs-secrets", "the secrets container is not a batch id"),
+    ("merchant_memory", "another data file is not a batch id"),
     (f"{good}/../other", "traversal appended to a valid id"),
-    (f"{good}.json", "blob name rather than id"),
+    (f"{good}.json", "file name rather than id"),
     ("68b6a1f0T0c3d5-9f2c4a7b1d8e0f36", "one hex digit short"),
     ("68B6A1F0T0C3D5E-9F2C4A7B1D8E0F36", "uppercase"),
     ("", "empty"),
@@ -67,52 +74,7 @@ for _ in range(200):
     seen.add(bid)
 check("200 generated ids all valid and distinct", len(seen) == 200, len(seen))
 
-print("\n== store/load round trip (blob layer stubbed) ==")
-
-# The azure SDK is not installed here on purpose: this suite must run offline.
-# Only the one exception type load_batch catches is needed.
-import types  # noqa: E402
-
-if "azure.core.exceptions" not in sys.modules:
-    class ResourceNotFoundError(Exception):
-        pass
-
-    _azure = types.ModuleType("azure")
-    _core = types.ModuleType("azure.core")
-    _exc = types.ModuleType("azure.core.exceptions")
-    _exc.ResourceNotFoundError = ResourceNotFoundError
-    _core.exceptions = _exc
-    _azure.core = _core
-    sys.modules.update(
-        {"azure": _azure, "azure.core": _core, "azure.core.exceptions": _exc}
-    )
-
-STORE: dict[str, bytes] = {}
-
-
-class _FakeBlob:
-    def __init__(self, name):
-        self.name = name
-
-    def readall(self):
-        from azure.core.exceptions import ResourceNotFoundError
-
-        if self.name not in STORE:
-            raise ResourceNotFoundError(self.name)
-        return STORE[self.name]
-
-
-class _FakeContainer:
-    def upload_blob(self, name, data, overwrite=False):
-        if name in STORE and not overwrite:
-            raise AssertionError("id collision")
-        STORE[name] = data
-
-    def download_blob(self, name):
-        return _FakeBlob(name)
-
-
-E._batches_container = lambda: _FakeContainer()  # noqa: SLF001
+print("\n== store/load round trip (local disk) ==")
 
 batch = {
     "assessment_date": "2026-09-02",
@@ -122,7 +84,8 @@ batch = {
 bid = E.store_batch(batch)
 check("store returns a valid id", E.validate_batch_id(bid) == bid, bid)
 check("round trip is byte-faithful", E.load_batch(bid) == batch)
-check("stored under <id>.json only", list(STORE) == [f"{bid}.json"], list(STORE))
+stored = sorted(p.name for p in (Path(_TMP.name) / "batches").iterdir())
+check("stored under <id>.json only", stored == [f"{bid}.json"], stored)
 
 raises(
     "a missing batch is reported, not returned empty",
@@ -132,26 +95,13 @@ raises(
 raises("load validates the id too", lambda: E.load_batch("../etc"), "not a valid id")
 
 print("\n== truncation diagnostics ==")
-sys.path.insert(0, str(ROOT))
 
-
-def _http_helpers():
-    """Mirror of the route helpers, imported without azure.functions present."""
-    src = (ROOT / "function_app" / "function_app.py").read_text()
-    start = src.index("def _as_classification_payload")
-    end = src.index('@app.route(route="compute_summary"')
-    ns: dict = {}
-    exec(compile(src[start:end], "function_app.py", "exec"), ns)  # noqa: S102
-    return ns
-
-
-def _check_not_truncated(canonical, classifications):
-    return _http_helpers()["_check_not_truncated"](canonical, classifications)
-
-
-def _as_classification_payload(raw):
-    return _http_helpers()["_as_classification_payload"](raw)
-
+from assessor.server import (  # noqa: E402
+    _as_classification_payload,
+    _check_not_truncated,
+    _check_summary_intact,
+    _slim_summary_for_http,
+)
 
 good_canon = {"transactions": [{"transaction_id": "a1"}, {"transaction_id": "a2"}]}
 good_cls = {"classifications": [{"transaction_id": "a1", "category": "transport"}]}
@@ -199,7 +149,7 @@ try:
 except Exception as exc:  # noqa: BLE001
     check("a merchant-keyed classification is accepted", False, exc)
 
-# Robin's Chat 400: Foundry posted the array, not {classifications:[...]}.
+# A caller posted the bare array, not {classifications:[...]}.
 # The next .get used to raise "'list' object has no attribute 'get'".
 wrapped = _as_classification_payload(
     [{"merchant": "ATOM DATA NZ LIMITED", "category": "salary_wages"}]
@@ -259,7 +209,7 @@ check("direction carried", by["ACME PAY"]["direction"] == "inflow")
 check("biggest spend sorts first", wl[0]["merchant"] == "ACME PAY", wl[0]["merchant"])
 
 print("\n== merchant-level classification fans out to every row ==")
-sys.path.insert(0, str(ROOT / "function_app"))
+sys.path.insert(0, str(ROOT / "assessor"))
 from compute_summary import _index_classifications  # noqa: E402
 
 txns = wl_batch["transactions"]
@@ -305,14 +255,6 @@ check("a real name is not over-stripped",
 
 print("\n== a trimmed summary is refused, and named as trimmed ==")
 
-
-def _check_summary_intact(summary):
-    src = (ROOT / "function_app" / "function_app.py").read_text()
-    start = src.index("def _check_summary_intact")
-    end = src.index("def _xlsx_base64")
-    ns: dict = {}
-    exec(compile(src[start:end], "function_app.py", "exec"), ns)  # noqa: S102
-    return ns["_check_summary_intact"](summary)
 
 
 try:
@@ -399,16 +341,8 @@ other = E.validate_batch_id("68b6a1f0T0c3d5e-9f2c4a7b1d8e0f37")
 merged, stats = E.merge_classifications(other, [{"merchant": "X", "category": "transport"}])
 check("a different batch starts empty", stats["known_before"] == 0 and len(merged) == 1, stats)
 
-print("\n== Chat HTTP slim drops part2 and report_view, keeps counts ==")
+print("\n== HTTP slim drops part2 and report_view, keeps counts ==")
 
-
-def _slim_summary_for_http(summary, body):
-    src = (ROOT / "function_app" / "function_app.py").read_text()
-    start = src.index("def _slim_summary_for_http")
-    end = src.index("@app.route(route=\"compute_summary\"")
-    ns: dict = {}
-    exec(compile(src[start:end], "function_app.py", "exec"), ns)  # noqa: S102
-    return ns["_slim_summary_for_http"](summary, body)
 
 
 fat = {
@@ -447,4 +381,4 @@ print()
 if FAILURES:
     print(f"FAILED ({len(FAILURES)}): " + ", ".join(FAILURES))
     raise SystemExit(1)
-print(f"All checks passed. {len(STORE)} batch(es) stored, ids validated.")
+print("All checks passed. Batches stored on local disk, ids validated.")

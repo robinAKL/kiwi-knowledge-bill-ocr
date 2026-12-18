@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "function_app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "assessor"))
 
 from pipeline.compute_summary import compute_summary
 from compute_summary import _closed_subcategory, _income_regularity

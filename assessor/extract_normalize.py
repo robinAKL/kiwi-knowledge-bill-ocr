@@ -1,8 +1,9 @@
-"""Legacy statement normalization and shared batch/Blob helpers.
+"""Statement extraction, normalization and local storage.
 
-The live HTTP assessment flow uses Akahu Apply. The functions below that
-normalize neutral layout fixtures remain for offline regression tests; the
-old direct-PDF/Document Intelligence adapter and endpoint are retired.
+Uploaded bank CSV exports and text-based PDF statements are read on this
+server (no third-party extraction service), turned into a neutral layout,
+and normalized into canonical rows. Batches, classifications and reports are
+kept on local disk under DATA_DIR.
 
 Rules implemented here come from pipeline/extract-normalize.md. The important
 ones, because each has already shipped as a bug at least once:
@@ -83,7 +84,10 @@ _CARD_PAYMENT_RE = re.compile(r"\bPAYMENT\b|\bREFUND\b|\bCREDIT VOUCHER\b|\bREBA
 # ... but never the statement's own instruction lines.
 _CARD_PAYMENT_EXCLUDE_RE = re.compile(r"MINIMUM PAYMENT|PAYMENT DUE|PAYMENT STOPPED")
 
-_MONEY = re.compile(r"-?\$?\s*\d{1,3}(?:,\d{3})*(?:\.\d{2})?|-?\$?\s*\d+\.\d{2}")
+# Grouped thousands first, then a plain run of digits. The plain form must take
+# every digit: `3200.00` in a CSV export is 3200, not the `320` a 1-3 digit
+# group would stop at.
+_MONEY = re.compile(r"-?\$?\s*\d{1,3}(?:,\d{3})+(?:\.\d{2})?|-?\$?\s*\d+(?:\.\d{2})?")
 _TRAILING_JUNK = re.compile(r"\s+(?:NZL|NZ)\b|\s+\d{2,}$")
 
 
@@ -1095,288 +1099,353 @@ def _direction_from_amount(
 
 
 # --------------------------------------------------------------------------
-# Legacy direct-PDF extraction is retired. Akahu Apply is the live extractor.
+# Local extraction: bank CSV exports and text-based PDF statements.
+#
+# Nothing leaves this server. Both formats are turned into the neutral layout
+# shape at the top of this file and go through the same `normalize`, so every
+# rule above (declined lines, balance rows, card sign convention, yearless
+# dates) applies to them unchanged. A scanned PDF has no text layer; it is
+# rejected with a reason instead of guessed at.
 # --------------------------------------------------------------------------
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+STATEMENT_SUFFIXES = (".pdf", ".csv")
+
+# Two words further apart than this are different cells, not one phrase.
+_PDF_CELL_GAP = 6.0
+_PDF_LINE_TOLERANCE = 3.0
+_PDF_MONEY_RUN = re.compile(r"^\(?-?\$?\s?\d[\d,]*\.\d{2}\)?(?:\s?(?:CR|DR|-))?$", re.I)
+_MONEY_ROLES = frozenset({"withdrawal", "deposit", "amount", "balance"})
+
+
+def _pdf_lines(words: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group pdfplumber words into visual lines, left to right."""
+    rows: list[tuple[float, list[dict[str, Any]]]] = []
+    for word in sorted(words, key=lambda w: (w["top"], w["x0"])):
+        for top, members in rows:
+            if abs(top - word["top"]) <= _PDF_LINE_TOLERANCE:
+                members.append(word)
+                break
+        else:
+            rows.append((word["top"], [word]))
+    rows.sort(key=lambda r: r[0])
+    return [sorted(members, key=lambda w: w["x0"]) for _, members in rows]
+
+
+def _pdf_runs(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join words that sit close together into one cell-sized run."""
+    runs: list[dict[str, Any]] = []
+    for word in words:
+        if runs and word["x0"] - runs[-1]["x1"] <= _PDF_CELL_GAP:
+            runs[-1]["text"] += " " + word["text"]
+            runs[-1]["x1"] = word["x1"]
+        else:
+            runs.append({"text": word["text"], "x0": word["x0"], "x1": word["x1"]})
+    return runs
+
+
+def _pdf_column_for(run: dict[str, Any], cols: list[dict[str, Any]], roles: dict[int, str]) -> int:
+    """Which header column a run belongs to.
+
+    Amounts are matched to a money column by horizontal overlap, so both
+    left-aligned and right-aligned figures land under their own header. Text
+    is left-aligned: it belongs to the last column that starts at or before it,
+    which keeps a long description from spilling into the withdrawals column.
+    """
+    if _PDF_MONEY_RUN.match(run["text"].strip()):
+        best, best_key = None, None
+        centre = (run["x0"] + run["x1"]) / 2
+        for idx, col in enumerate(cols):
+            if roles.get(idx) not in _MONEY_ROLES:
+                continue
+            overlap = min(run["x1"], col["x1"]) - max(run["x0"], col["x0"])
+            distance = abs(centre - (col["x0"] + col["x1"]) / 2)
+            key = (overlap > 0, overlap if overlap > 0 else -distance)
+            if best_key is None or key > best_key:
+                best, best_key = idx, key
+        if best is not None:
+            return best
+    chosen = 0
+    for idx, col in enumerate(cols):
+        if col["x0"] <= run["x0"] + 2:
+            chosen = idx
+    return chosen
+
+
+def pdf_layout(content: bytes, source_file: str) -> dict[str, Any]:
+    """Read a text-based PDF statement into the neutral layout shape.
+
+    The ledger header (`Date | Description | Withdrawals | ...`) fixes the
+    columns; every later line on that page, and on following pages until a
+    new header appears, is split into those columns by position.
+    """
+    import io
+
+    try:
+        import pdfplumber
+    except ImportError as exc:  # pragma: no cover - dependency is pinned
+        raise ExtractionError("pdfplumber is not installed on this server") from exc
+
+    lines: list[str] = []
+    tables: list[dict[str, Any]] = []
+    try:
+        pdf = pdfplumber.open(io.BytesIO(content))
+    except Exception as exc:  # noqa: BLE001 - a broken file is a rejected file
+        raise ExtractionError(f"{source_file}: not a readable PDF ({type(exc).__name__})") from exc
+
+    with pdf:
+        cols: list[dict[str, Any]] | None = None
+        roles: dict[int, str] = {}
+        for page_number, page in enumerate(pdf.pages, start=1):
+            rows: list[list[str]] = []
+            for words in _pdf_lines(page.extract_words()):
+                lines.append(" ".join(w["text"] for w in words))
+                runs = _pdf_runs(words)
+                texts = [r["text"] for r in runs]
+                if _looks_like_header(texts):
+                    cols = runs
+                    roles = {idx: role for role, idx in map_columns(texts).items()}
+                    rows.append(texts)
+                    continue
+                if cols is None:
+                    continue
+                cells: list[list[str]] = [[] for _ in cols]
+                for run in runs:
+                    cells[_pdf_column_for(run, cols, roles)].append(run["text"])
+                rows.append([" ".join(cell) for cell in cells])
+            if rows and cols is not None:
+                if not _looks_like_header(rows[0]):
+                    rows.insert(0, [c["text"] for c in cols])
+                tables.append({"page_number": page_number, "rows": rows})
+
+    if not any(line.strip() for line in lines):
+        raise ExtractionError(
+            f"{source_file}: the PDF has no text layer (probably a scan or photo). "
+            "Upload the bank's CSV export or a downloaded (not scanned) PDF statement."
+        )
+    if not tables:
+        raise ExtractionError(
+            f"{source_file}: no transaction table header (Date / Description / Amount) was found"
+        )
+    return {"source_file": source_file, "lines": lines, "tables": tables}
+
+
+# CSV header names seen in NZ internet-banking exports, matched exactly
+# (lower-cased) so `Amount (credit)` is never mistaken for `Amount`.
+_CSV_ROLES: dict[str, tuple[str, ...]] = {
+    "date": ("date", "transaction date", "txn date", "posted date"),
+    "payee": (
+        "payee", "other party", "op name", "details", "description",
+        "memo/description", "transaction details", "narrative", "memo",
+    ),
+    "particulars": ("particulars", "tp part", "op part"),
+    "type": ("type", "tran type", "transaction type", "source code (payment type)"),
+    "debit": (
+        "debit", "debits", "withdrawal", "withdrawals", "money out",
+        "amount (debit)", "paid out",
+    ),
+    "credit": (
+        "credit", "credits", "deposit", "deposits", "money in",
+        "amount (credit)", "paid in",
+    ),
+    "amount": ("amount",),
+    "balance": ("balance", "running balance"),
+}
+
+_CSV_DATE_FORMATS = ("%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%Y-%m-%d", "%d-%m-%Y", "%d %b %Y", "%d %B %Y")
+
+# Bank transaction types that change what a row is, written the way the
+# merchant-key rules already expect to strip them again.
+_CSV_TYPE_PREFIXES = (("atm", "ATM W/D {name}"),)
+_CSV_TYPE_SUFFIXES = (
+    ("direct debit", "{name} DIRECT DEBIT"),
+    ("bill payment", "{name} BILL PAYMENT"),
+    ("automatic payment", "{name} BILL PAYMENT"),
+    ("direct credit", "{name} DIRECT CREDIT"),
+)
+
+
+# Short transaction codes used by bank exports, spelled out so the rules
+# below read one vocabulary. Matched on the whole cell only.
+_CSV_TYPE_CODES = {
+    "D/C": "direct credit", "DC": "direct credit", "CR": "direct credit",
+    "D/D": "direct debit", "DD": "direct debit",
+    "BP": "bill payment", "BILLPAY": "bill payment",
+    "AP": "automatic payment", "A/P": "automatic payment",
+    "TFR": "transfer", "TFR IN": "transfer", "TFR OUT": "transfer", "FT": "transfer", "XFER": "transfer",
+    "ATM": "atm", "ATM W/D": "atm",
+}
+
+
+def _csv_columns(row: list[str]) -> dict[str, int]:
+    mapping: dict[str, int] = {}
+    for idx, cell in enumerate(row):
+        text = re.sub(r"\s+", " ", str(cell or "")).strip().lower()
+        for role, names in _CSV_ROLES.items():
+            if role not in mapping and text in names:
+                mapping[role] = idx
+                break
+    return mapping
+
+
+def _csv_is_header(mapping: dict[str, int]) -> bool:
+    has_money = "amount" in mapping or "debit" in mapping or "credit" in mapping
+    return "date" in mapping and has_money and ("payee" in mapping or "particulars" in mapping)
+
+
+def _csv_date(text: str) -> date | None:
+    value = str(text or "").strip()
+    for fmt in _CSV_DATE_FORMATS:
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _csv_description(cells: dict[str, str], outflow: bool) -> str:
+    name = cells.get("payee") or cells.get("particulars") or cells.get("type") or ""
+    name = re.sub(r"\s+", " ", name).strip()
+    raw_kind = re.sub(r"\s+", " ", cells.get("type") or "").strip().upper()
+    kind = _CSV_TYPE_CODES.get(raw_kind, raw_kind.lower())
+    if not name:
+        return ""
+    if "transfer" in kind:
+        return f"TFR {'TO' if outflow else 'FROM'} {name}"
+    for marker, template in _CSV_TYPE_PREFIXES + _CSV_TYPE_SUFFIXES:
+        if marker in kind:
+            return template.format(name=name)
+    return name
+
+
+def csv_layout(content: bytes, source_file: str) -> dict[str, Any]:
+    """Read a bank CSV export into the neutral layout shape.
+
+    Signed amounts follow the common export convention: negative is money
+    leaving the account. For a credit card the convention is read from the
+    file's own payment rows, because card exports disagree on the sign of a
+    purchase; with no payment row to tell, the default is used and flagged.
+    """
+    import csv
+    import io
+
+    text = None
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            text = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        raise ExtractionError(f"{source_file}: CSV is not UTF-8 or Windows-1252 text")
+
+    rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+    header_idx = next((i for i, r in enumerate(rows) if _csv_is_header(_csv_columns(r))), None)
+    if header_idx is None:
+        raise ExtractionError(
+            f"{source_file}: no CSV header with a date, a payee/description and an amount column"
+        )
+    cols = _csv_columns(rows[header_idx])
+    preamble = [", ".join(c.strip() for c in r if c.strip()) for r in rows[:header_idx]]
+    lines = [f"Source file: {source_file}", *preamble]
+    account_type = detect_account_type(lines)
+    warnings: list[str] = []
+
+    def cell(row: list[str], role: str) -> str:
+        idx = cols.get(role)
+        return row[idx].strip() if idx is not None and idx < len(row) else ""
+
+    parsed: list[tuple[date, dict[str, str], float, str]] = []
+    for row in rows[header_idx + 1:]:
+        posted = _csv_date(cell(row, "date"))
+        if posted is None:
+            continue
+        cells = {role: cell(row, role) for role in cols}
+        debit = parse_money(cells.get("debit"))
+        credit = parse_money(cells.get("credit"))
+        if debit or credit:
+            signed = abs(credit or 0) - abs(debit or 0)
+        else:
+            signed = parse_money(cells.get("amount")) or 0.0
+        parsed.append((posted, cells, signed, cells.get("balance", "")))
+
+    # Which sign is money out of the applicant's pocket?
+    negative_is_out = True
+    if account_type == "credit_card" and not ("debit" in cols or "credit" in cols):
+        payment_signs = [
+            signed for _, cells, signed, _ in parsed
+            if signed and _CARD_PAYMENT_RE.search((cells.get("payee") or "").upper())
+            and not _CARD_PAYMENT_EXCLUDE_RE.search((cells.get("payee") or "").upper())
+        ]
+        if payment_signs:
+            # A card payment is money in for the card; purchases carry the other sign.
+            negative_is_out = sum(1 for s in payment_signs if s > 0) >= len(payment_signs) / 2
+        else:
+            warnings.append(
+                f"{source_file}: credit-card CSV has no payment row, so purchases were read "
+                "as negative amounts. Check the totals against the statement."
+            )
+
+    table = [["Date", "Description", "Withdrawals", "Deposits", "Balance"]]
+    for posted, cells, signed, balance in parsed:
+        outflow = (signed < 0) if negative_is_out else (signed > 0)
+        description = _csv_description(cells, outflow) or "Not printed"
+        value = f"{abs(signed):.2f}" if signed else ""
+        table.append([
+            posted.isoformat(),
+            description,
+            value if outflow else "",
+            "" if outflow else value,
+            balance,
+        ])
+    if len(table) == 1:
+        raise ExtractionError(f"{source_file}: the CSV header was found but no dated rows follow it")
+    return {
+        "source_file": source_file,
+        "lines": lines,
+        "tables": [{"page_number": 1, "rows": table}],
+        "warnings": warnings,
+    }
+
 
 def analyze_layout(content: bytes, source_file: str) -> dict[str, Any]:
-    """Reject legacy direct-PDF extraction requests explicitly."""
-    del content
+    """Dispatch one uploaded file to the local reader for its format."""
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ExtractionError(f"{source_file}: larger than the {MAX_UPLOAD_BYTES} byte limit")
+    if content.startswith(b"%PDF"):
+        return pdf_layout(content, source_file)
+    if source_file.lower().endswith(".csv"):
+        return csv_layout(content, source_file)
+    if content.startswith((b"\xff\xd8", b"\x89PNG")):
+        raise ExtractionError(
+            f"{source_file}: images are not read (no OCR). Upload the CSV export or a text PDF."
+        )
     raise ExtractionError(
-        f"Legacy direct-PDF extraction is retired for {source_file!r}; "
-        "use the assess_with_akahu Function endpoint."
+        f"{source_file}: unsupported file type; upload a bank CSV export or a PDF statement"
     )
-
-
-MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
-
-# Statement URLs arrive from a model, which in turn takes them from a user
-# message. That is an untrusted path into a function that makes outbound
-# requests from inside Azure, so `fetch_url` is a classic SSRF sink: without a
-# host allowlist, `http://169.254.169.254/metadata/identity/oauth2/token` would
-# hand this app's managed-identity token to whoever asked. Three defences, all
-# required: an explicit host allowlist, no redirects, and a check that the
-# resolved address is publicly routable.
-DEFAULT_ALLOWED_HOST_SUFFIXES = (".blob.core.windows.net",)
-
-
-def allowed_host_suffixes() -> tuple[str, ...]:
-    configured = os.environ.get("EXTRACT_URL_ALLOWED_HOSTS", "").strip()
-    if not configured:
-        return DEFAULT_ALLOWED_HOST_SUFFIXES
-    return tuple(h.strip().lower() for h in configured.split(",") if h.strip())
-
-
-class _NoRedirects(__import__("urllib.request", fromlist=["x"]).HTTPRedirectHandler):
-    """A redirect is an allowlist bypass: the first hop passes, the second is
-    wherever the redirect points. Refuse instead of following."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
-        raise ExtractionError(
-            f"refusing to follow a redirect to {newurl!r}; supply the final URL directly"
-        )
-
-
-def _assert_public_address(host: str) -> None:
-    import ipaddress
-    import socket
-
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
-        raise ExtractionError(f"{host}: DNS lookup failed ({exc})") from exc
-    for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
-        if (
-            addr.is_private or addr.is_loopback or addr.is_link_local
-            or addr.is_reserved or addr.is_multicast or addr.is_unspecified
-        ):
-            raise ExtractionError(
-                f"{host} resolves to the non-public address {addr}; refusing to fetch it. "
-                "Statement files must come from the configured storage host."
-            )
-
-
-def fetch_url(url: str, timeout: int = 120) -> tuple[str, bytes]:
-    """Download one statement file. Returns (filename, bytes).
-
-    A calling agent cannot base64-encode a PDF - it has no access to the bytes,
-    and a single encoded statement would not fit in its context anyway. So the
-    agent-facing path is a URL it can simply repeat, and the download happens
-    here - behind the allowlist described above.
-    """
-    import urllib.parse
-    import urllib.request
-
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https":
-        raise ExtractionError(
-            f"{url.split('?')[0]!r}: only https URLs are accepted"
-        )
-    host = (parsed.hostname or "").lower()
-    if not host:
-        raise ExtractionError(f"{url.split('?')[0]!r}: no host in URL")
-
-    suffixes = allowed_host_suffixes()
-    if not any(host == suf.lstrip(".") or host.endswith(suf) for suf in suffixes):
-        raise ExtractionError(
-            f"host {host!r} is not in the allowlist {suffixes}. "
-            "Upload the statement to the configured storage account and pass that URL."
-        )
-    _assert_public_address(host)
-
-    name = os.path.basename(urllib.parse.unquote(parsed.path)) or "unnamed.pdf"
-    opener = urllib.request.build_opener(_NoRedirects)
-
-    try:
-        with opener.open(url, timeout=timeout) as resp:
-            declared = resp.headers.get("Content-Length")
-            if declared and int(declared) > MAX_DOWNLOAD_BYTES:
-                raise ExtractionError(f"{name}: {declared} bytes exceeds the {MAX_DOWNLOAD_BYTES} byte limit")
-            content = resp.read(MAX_DOWNLOAD_BYTES + 1)
-    except ExtractionError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - reported per file, never swallowed
-        raise ExtractionError(f"{name}: download failed ({type(exc).__name__}: {exc})") from exc
-
-    if len(content) > MAX_DOWNLOAD_BYTES:
-        raise ExtractionError(f"{name}: larger than the {MAX_DOWNLOAD_BYTES} byte limit")
-    if not content:
-        raise ExtractionError(f"{name}: downloaded 0 bytes")
-    if not content.startswith(b"%PDF") and not content.startswith(b"\xff\xd8") and not content.startswith(b"\x89PNG"):
-        raise ExtractionError(
-            f"{name}: content is not a PDF or image (starts with {content[:8]!r}). "
-            "A SAS URL that has expired returns an XML error document, which looks like this."
-        )
-    return name, content
-
-
-# --------------------------------------------------------------------------
-# Binder path: the server reads the container itself.
-#
-# Pasting a SAS URL into a chat box failed twice in practice - the query string
-# was truncated on the way in, and while it worked the access token would have
-# lived in the conversation history forever. With a binder name, the caller
-# says only *which* container; the URL and the credential never leave this
-# process. That also means this path makes no outbound request at all, so the
-# SSRF surface that `file_urls` needs guarding for simply does not exist here.
-# --------------------------------------------------------------------------
-
-# Azure container naming rules, which also happen to exclude path traversal:
-# lowercase letters, digits and single hyphens, 3-63 chars.
-_BINDER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?![-]))*[a-z0-9]$")
-STATEMENT_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff")
-
-
-def allowed_binders() -> tuple[str, ...]:
-    """The container names this app will read, from EXTRACT_ALLOWED_BINDERS.
-
-    Fail-closed on purpose. An earlier version treated "unset" as "any valid
-    container name", which meant a fresh environment that forgot this setting
-    would happily read `azure-webjobs-secrets` on the same storage account and
-    hand back the Function App's own keys. A missing allowlist is a
-    misconfiguration, not permission.
-    """
-    configured = os.environ.get("EXTRACT_ALLOWED_BINDERS", "").strip()
-    if not configured:
-        raise ExtractionError(
-            "EXTRACT_ALLOWED_BINDERS is not set on this Function App, so no binder "
-            "may be read. Set it to the container(s) holding statements, e.g. "
-            "EXTRACT_ALLOWED_BINDERS=vikas-samples."
-        )
-    return tuple(b.strip().lower() for b in configured.split(",") if b.strip())
-
-
-def validate_binder(name: Any) -> str:
-    binder = str(name or "").strip().lower()
-    if not (3 <= len(binder) <= 63) or not _BINDER_RE.match(binder):
-        raise ExtractionError(
-            f"binder {name!r} is not a valid container name: 3-63 chars, lowercase "
-            "letters, digits and single hyphens only"
-        )
-    allowed = allowed_binders()
-    if binder not in allowed:
-        raise ExtractionError(f"binder {binder!r} is not in the allowed set {allowed}")
-    return binder
-
-
-def _storage_connection_string() -> str:
-    # Deliberately one named setting, not a fallback chain. Falling back to
-    # AzureWebJobsStorage would point statement reads at the account that also
-    # holds this app's own secrets container.
-    value = os.environ.get("STATEMENTS_STORAGE_CONNECTION_STRING")
-    if value and "AccountKey" in value:
-        return value
-    raise ExtractionError(
-        "STATEMENTS_STORAGE_CONNECTION_STRING is not configured on this Function "
-        "App; binder reads are disabled until it is set."
-    )
-
-
-def read_binder(binder: str, prefix: str | None = None) -> list[tuple[str, bytes]]:
-    """List and download every statement file in one container.
-
-    Returns [(filename, content)]. Raises rather than returning an empty list,
-    because an empty binder and an unreadable binder must not look the same to
-    the caller.
-    """
-    from azure.storage.blob import ContainerClient
-
-    binder = validate_binder(binder)
-    clean_prefix = (prefix or "").lstrip("/")
-    if ".." in clean_prefix:
-        raise ExtractionError(f"prefix {prefix!r} may not contain '..'")
-
-    client = ContainerClient.from_connection_string(_storage_connection_string(), binder)
-    try:
-        names = [b.name for b in client.list_blobs(name_starts_with=clean_prefix or None)]
-    except Exception as exc:  # noqa: BLE001 - surfaced with the binder name
-        raise ExtractionError(f"binder {binder!r} could not be listed ({type(exc).__name__}: {exc})") from exc
-
-    statements = [n for n in sorted(names) if n.lower().endswith(STATEMENT_SUFFIXES)]
-    if not statements:
-        raise ExtractionError(
-            f"binder {binder!r}{' prefix ' + clean_prefix if clean_prefix else ''} "
-            f"holds no statement files (saw {len(names)} blobs, none ending in "
-            f"{', '.join(STATEMENT_SUFFIXES)})"
-        )
-
-    out: list[tuple[str, bytes]] = []
-    for name in statements:
-        try:
-            content = client.download_blob(name).readall()
-        except Exception as exc:  # noqa: BLE001
-            raise ExtractionError(f"{name}: download from binder {binder!r} failed ({exc})") from exc
-        if len(content) > MAX_DOWNLOAD_BYTES:
-            raise ExtractionError(f"{name}: larger than the {MAX_DOWNLOAD_BYTES} byte limit")
-        if not content.startswith(b"%PDF") and not content.startswith(b"\xff\xd8") and not content.startswith(b"\x89PNG"):
-            raise ExtractionError(
-                f"{name}: content is not a PDF or image (starts with {content[:8]!r})"
-            )
-        out.append((os.path.basename(name), content))
-    return out
-
-
-def _normalise_url_entry(entry: Any) -> tuple[str | None, str]:
-    """Accept either a bare URL string or {filename, url}."""
-    if isinstance(entry, str):
-        return None, entry
-    if isinstance(entry, dict):
-        url = entry.get("url") or entry.get("content_url") or entry.get("href")
-        if not url:
-            raise ExtractionError(f"file_urls entry {entry!r} has no url")
-        return entry.get("filename"), url
-    raise ExtractionError(f"file_urls entry {entry!r} must be a URL string or an object with a url")
 
 
 def extract_and_normalize(
-    files: list[dict[str, Any]] | None,
+    files: list[tuple[str, bytes]] | None,
     assessment_date: str,
-    file_urls: list[Any] | None = None,
-    binder: str | None = None,
-    prefix: str | None = None,
 ) -> dict[str, Any]:
-    """Full pass over a binder. One rejected file never blocks the others.
+    """Full pass over an uploaded binder. One rejected file never blocks the others.
 
-    Three input shapes, in order of preference:
-      binder     "vikas-samples"                - the server reads the container
-      file_urls  ["https://...", ...]           - caller supplies links
-      files      [{filename, content_base64}]   - caller already holds the bytes
-
-    `binder` is the one to reach for. Nothing about the files - not the URL,
-    not the credential - has to travel through the caller, so nothing can be
-    truncated in transit or left behind in a conversation log.
+    `files` is [(filename, content)] exactly as uploaded. A file that cannot be
+    read becomes a rejected account carrying the reason; it never contributes
+    invented rows, and the caller sees every error.
     """
-    import base64
+    if not files:
+        raise ExtractionError("no statement files were uploaded; extraction has nothing to read")
 
     accounts: list[dict[str, Any]] = []
     transactions: list[dict[str, Any]] = []
     errors: list[str] = []
+    warnings: list[str] = []
 
-    sources: list[tuple[str, Any]] = []
-    if binder:
-        # A failure here is fatal for the whole request: an unreadable binder
-        # must not be reported as "no transactions found".
-        sources += [("bytes", pair) for pair in read_binder(binder, prefix)]
-    sources += [("url", e) for e in (file_urls or [])]
-    sources += [("b64", e) for e in (files or [])]
-    if not sources:
-        raise ExtractionError(
-            "none of `binder`, `file_urls` or `files` was supplied; "
-            "extraction has nothing to read"
-        )
-
-    for kind, entry in sources:
-        name = "unnamed"
+    for name, content in files:
+        name = os.path.basename(str(name or "unnamed")) or "unnamed"
         try:
-            if kind == "bytes":
-                name, content = entry
-            elif kind == "url":
-                given_name, url = _normalise_url_entry(entry)
-                name, content = fetch_url(url)
-                name = given_name or name
-            else:
-                name = entry.get("filename") or "unnamed"
-                content = base64.b64decode(entry["content_base64"])
             layout = analyze_layout(content, name)
             batch = normalize(layout, assessment_date)
         except ExtractionError as exc:
@@ -1397,6 +1466,7 @@ def extract_and_normalize(
         except Exception as exc:  # noqa: BLE001 - surfaced, never silently dropped
             errors.append(f"{name}: {type(exc).__name__}: {exc}")
             continue
+        warnings.extend(layout.get("warnings") or [])
         accounts.append(batch["account"])
         transactions.extend(batch["transactions"])
 
@@ -1407,6 +1477,7 @@ def extract_and_normalize(
         "document_index": _document_index(accounts),
         "transactions": transactions,
         "errors": errors,
+        "warnings": warnings,
     }
 
 
@@ -1444,10 +1515,27 @@ def _document_index(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------
-# Report delivery
+# Local storage
+#
+# Everything the server keeps lives under DATA_DIR: on Fly that is a mounted
+# volume, locally it is ./data (git-ignored, because batches and reports carry
+# applicant data). Three folders keep input, working state and deliverables
+# apart, the same separation the cloud containers had.
 # --------------------------------------------------------------------------
 
-REPORTS_CONTAINER = os.environ.get("REPORTS_CONTAINER", "vikas-reports")
+
+def data_dir() -> "Path":
+    from pathlib import Path
+
+    configured = os.environ.get("DATA_DIR")
+    root = Path(configured) if configured else Path(__file__).resolve().parent.parent / "data"
+    return root
+
+
+def _store_dir(name: str) -> "Path":
+    path = data_dir() / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _report_content_type(filename: str, content_type: str | None = None) -> str:
@@ -1461,84 +1549,48 @@ def _report_content_type(filename: str, content_type: str | None = None) -> str:
     return "application/octet-stream"
 
 
+_REPORT_NAME_RE = re.compile(r"^\d{8}T\d{6}Z-[A-Za-z0-9._-]{1,120}$")
+
+
 def publish_report(
     content: bytes,
     filename: str,
-    hours_valid: int = 24,
     content_type: str | None = None,
 ) -> dict[str, Any]:
-    """Put the rendered report somewhere the user can click, and return a link.
+    """Save a rendered report and return the link the web page downloads it from."""
+    from datetime import timezone
 
-    Handing the caller a base64 blob does not deliver a file. An agent has no
-    way to write bytes to disk, so it reports "Attached: lender-assessment.xlsx"
-    and attaches nothing - the mirror image of the input problem, where base64
-    could not get in either. A URL is the thing a chat reply can actually carry.
-
-    Writes to its own container, never the statements binder: reports are
-    generated output and should not land where input files are read from.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from azure.storage.blob import (
-        BlobSasPermissions,
-        BlobServiceClient,
-        ContentSettings,
-        generate_blob_sas,
-    )
-
-    service = BlobServiceClient.from_connection_string(_storage_connection_string())
-    container = service.get_container_client(REPORTS_CONTAINER)
-    try:
-        container.create_container()
-    except Exception:  # noqa: BLE001 - already exists is the normal case
-        pass
-
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(filename)).strip("-.") or "report"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    blob_name = f"{stamp}-{filename}"
-    container.upload_blob(
-        name=blob_name,
-        data=content,
-        overwrite=True,
-        content_settings=ContentSettings(
-            content_type=_report_content_type(filename, content_type)
-        ),
-    )
-
-    expiry = datetime.now(timezone.utc) + timedelta(hours=hours_valid)
-    sas = generate_blob_sas(
-        account_name=service.account_name,
-        container_name=REPORTS_CONTAINER,
-        blob_name=blob_name,
-        account_key=service.credential.account_key,
-        permission=BlobSasPermissions(read=True),
-        expiry=expiry,
-    )
-    url = f"{service.url.rstrip('/')}/{REPORTS_CONTAINER}/{blob_name}?{sas}"
+    stored = f"{stamp}-{safe}"[:140]
+    (_store_dir("reports") / stored).write_bytes(content)
     return {
         "filename": filename,
-        "download_url": url,
-        "expires_at": expiry.replace(microsecond=0).isoformat(),
+        "stored_as": stored,
+        "download_url": f"/reports/{stored}",
+        "content_type": _report_content_type(filename, content_type),
         "size_bytes": len(content),
     }
+
+
+def report_path(stored_as: str) -> "Path":
+    """Path of a published report, refusing anything that is not one."""
+    name = str(stored_as or "")
+    if not _REPORT_NAME_RE.match(name):
+        raise ExtractionError(f"{name!r} is not a published report name")
+    path = _store_dir("reports") / name
+    if not path.is_file():
+        raise BatchNotFound(f"no published report {name!r}")
+    return path
 
 
 # ---------------------------------------------------------------------------
 # Canonical batch store
 #
-# `compute_summary` used to require the caller to hand back the entire canonical
-# batch. For the four fixtures that was 52 rows and nobody noticed. On a real
-# binder it is 611 rows and 290 KB, and an agent cannot carry 290 KB through a
-# tool call: Foundry truncated the body mid-array, so `transactions` arrived
-# with seven rows and a trailing `null` and compute answered 400.
-#
-# This is the same mistake as base64-in (an agent cannot read file bytes) and
-# base64-out (an agent cannot write them), for the third time: routing bulk data
-# through the model, which is a judge with a bounded context and not a pipe.
-# The batch stays on the server and the model carries an id.
+# The batch stays on the server and every later step names it by id, so bulk
+# data never has to travel back through the browser or any caller.
 
-BATCHES_CONTAINER = os.environ.get("BATCHES_CONTAINER", "vikas-batches")
-
-# A batch id names a blob, so it must not be able to name a different one.
+# A batch id names a file, so it must not be able to name a different one.
 # Traversal, slashes and leading dots are all excluded by construction.
 _BATCH_ID_RE = re.compile(r"^[0-9a-f]{8}T[0-9a-f]{6}-[0-9a-f]{16}$")
 
@@ -1557,31 +1609,15 @@ def validate_batch_id(batch_id: str) -> str:
     return text
 
 
-def _batches_container():
-    from azure.storage.blob import BlobServiceClient
-
-    service = BlobServiceClient.from_connection_string(_storage_connection_string())
-    container = service.get_container_client(BATCHES_CONTAINER)
-    try:
-        container.create_container()
-    except Exception:  # noqa: BLE001 - already exists is the normal case
-        pass
-    return container
-
-
 def store_batch(batch: dict[str, Any]) -> str:
-    """Persist a canonical batch server-side and return its id.
-
-    Its own container, never the statements binder and never the reports
-    container: input, working state and deliverables each stay where they
-    belong, and `EXTRACT_ALLOWED_BINDERS` is not widened to reach any of them.
-    """
-    from datetime import datetime, timezone
+    """Persist a batch (or a summary) server-side and return its id."""
+    from datetime import timezone
 
     stamp = f"{int(datetime.now(timezone.utc).timestamp()):08x}"
     batch_id = f"{stamp}T{os.urandom(3).hex()}-{os.urandom(8).hex()}"
     payload = json.dumps(batch, ensure_ascii=False).encode("utf-8")
-    _batches_container().upload_blob(name=f"{batch_id}.json", data=payload, overwrite=False)
+    with open(_store_dir("batches") / f"{batch_id}.json", "xb") as handle:
+        handle.write(payload)
     return batch_id
 
 
@@ -1603,30 +1639,27 @@ def _classification_key(row: dict[str, Any]) -> tuple[str, str]:
     return ("merchant", f"{merchant}\0{direction}" if direction else merchant)
 
 
+def stored_classifications(batch_id: str) -> list[dict[str, Any]]:
+    """Every classification saved so far for a batch, oldest first."""
+    batch_id = validate_batch_id(batch_id)
+    path = _store_dir("batches") / f"{batch_id}{CLASSIFICATION_SUFFIX}"
+    if not path.is_file():
+        return []
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    return stored if isinstance(stored, list) else []
+
+
 def merge_classifications(
     batch_id: str, rows: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Accumulate a batch's classifications across calls.
-
-    A binder of 238 merchants cannot be reclassified in one pass, and asking
-    the agent to resend everything it already decided is what exhausted its
-    context window. The server keeps what it has been told; a repair pass
-    sends only the merchants it just worked out.
+    """Accumulate a batch's classifications across saves.
 
     Last write wins, so a correction is a resend of that one entry. Order is
     stable - previously stored entries keep their position, new ones append -
     so the same calls always produce the same list.
     """
     batch_id = validate_batch_id(batch_id)
-    blob = f"{batch_id}{CLASSIFICATION_SUFFIX}"
-    from azure.core.exceptions import ResourceNotFoundError
-
-    try:
-        stored = json.loads(_batches_container().download_blob(blob).readall())
-    except ResourceNotFoundError:
-        stored = []
-    if not isinstance(stored, list):
-        stored = []
+    stored = stored_classifications(batch_id)
 
     merged: dict[tuple[str, str], dict[str, Any]] = {}
     for row in stored:
@@ -1648,8 +1681,8 @@ def merge_classifications(
         merged[key] = row
 
     out = list(merged.values())
-    payload = json.dumps(out, ensure_ascii=False).encode("utf-8")
-    _batches_container().upload_blob(name=blob, data=payload, overwrite=True)
+    path = _store_dir("batches") / f"{batch_id}{CLASSIFICATION_SUFFIX}"
+    path.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     return out, {
         "known_before": known_before,
         "sent_this_call": len([r for r in (rows or []) if isinstance(r, dict)]),
@@ -1660,23 +1693,18 @@ def merge_classifications(
 
 
 def load_batch(batch_id: str) -> dict[str, Any]:
-    """Read a stored canonical batch back.
+    """Read a stored batch back.
 
     A missing batch is reported as missing. Returning an empty batch instead
-    would let the whole chain proceed and produce a workbook of zeroes, which is
-    exactly the failure this project started with.
+    would let the whole chain proceed and produce a workbook of zeroes.
     """
     batch_id = validate_batch_id(batch_id)
-    from azure.core.exceptions import ResourceNotFoundError
-
-    try:
-        raw = _batches_container().download_blob(f"{batch_id}.json").readall()
-    except ResourceNotFoundError:
+    path = _store_dir("batches") / f"{batch_id}.json"
+    if not path.is_file():
         raise BatchNotFound(
-            f"no stored batch {batch_id!r}. Batches expire; call extract_and_normalize "
-            "again and use the batch_id it returns."
-        ) from None
-    return json.loads(raw)
+            f"no stored batch {batch_id!r}. Upload the statements again and use the new batch_id."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def classification_worklist(batch: dict[str, Any], sample_chars: int = 60) -> list[dict[str, Any]]:

@@ -28,7 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "function_app"))
+sys.path.insert(0, os.path.join(ROOT, "assessor"))
 
 from extract_normalize import looks_like_payer_name, looks_like_person_payee  # noqa: E402
 
@@ -145,7 +145,7 @@ def test_no_payer_name_regex_carries_a_stray_control_character():
     is invisible in a terminal.
     """
     source = open(
-        os.path.join(ROOT, "function_app", "extract_normalize.py"), "rb"
+        os.path.join(ROOT, "assessor", "extract_normalize.py"), "rb"
     ).read()
     stray = sorted({b for b in source if b < 9 or b in (11, 12) or 14 <= b < 32})
     assert not stray, stray
@@ -154,7 +154,7 @@ def test_no_payer_name_regex_carries_a_stray_control_character():
 
 def test_the_shipped_memory_holds_no_name_the_rule_would_recognise():
     """Belt and braces: the brand fallback cannot contain payer names."""
-    path = os.path.join(ROOT, "function_app", "merchant_memory.json")
+    path = os.path.join(ROOT, "assessor", "merchant_memory.json")
     raw = json.load(open(path, encoding="utf-8"))
     named = [
         e["key"] for e in raw["entries"] if looks_like_payer_name(e["key"])
