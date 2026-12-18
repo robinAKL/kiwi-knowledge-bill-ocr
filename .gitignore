@@ -27,8 +27,8 @@ out/
 # strips applicant-specific data, so the safe result is committed and deployed
 # from the same Git revision; confirmed agent-recognisable brands can be pruned.
 
-
-# Personal notes and analysis files with real human names / applicant PII must not be committed.
+# Client material and notes that name people must not be committed. List
+# those paths in .git/info/exclude, which is never pushed.
 
 # Terraform
 **/.terraform/*
