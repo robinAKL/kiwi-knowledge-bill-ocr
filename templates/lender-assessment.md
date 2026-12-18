@@ -54,7 +54,7 @@ Documents (chronological):
 
 # SECTION 1.4: INCOME VERIFICATION (binder + credits)
 
-Not in the Gemini prompt. Required because Vikas asked for income **and** expense, and servicing cannot be computed from expenses alone.
+Not in the Gemini prompt. Required because the lender asked for income **and** expense, and servicing cannot be computed from expenses alone.
 
 These figures are produced by the calc engine from credits classified as income. The model only labels the credit. Do not invent employer or net/gross if the binder does not state it.
 

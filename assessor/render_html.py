@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Fill from vikas/report-template.html from a T-04 report_view. No arithmetic."""
+"""Fill report_template.html from a T-04 report_view. No arithmetic."""
 
 from __future__ import annotations
 
@@ -28,14 +28,10 @@ REPEAT_RE = re.compile(
 
 def _template_path() -> Path:
     here = Path(__file__).resolve().parent
-    candidates = (
-        here / "report_template.html",
-        here.parent / "from vikas" / "report-template.html",
-    )
-    for path in candidates:
-        if path.is_file():
-            return path
-    raise FileNotFoundError("report_template.html not found next to the function or under from vikas/")
+    path = here / "report_template.html"
+    if path.is_file():
+        return path
+    raise FileNotFoundError(f"report_template.html not found at {path}")
 
 
 def escape_text(value: Any) -> str:

@@ -7,8 +7,8 @@
 CANONICAL is the batch extract_and_normalize stored for the run (it carries
 merchant_normalized, direction and source_file per transaction); SUMMARY is
 the summary compute_summary stored for the same run (its part2 carries the
-classification each row ended up with). Both live in the vikas-batches
-container.
+classification each row ended up with). Both are stored under
+DATA_DIR/batches by the web server.
 
 Only rows the model actually classified are learned, and never `unclear`.
 A merchant that was put in two different categories within the run is left

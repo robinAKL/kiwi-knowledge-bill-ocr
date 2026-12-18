@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://vikas.local/schemas/canonical-transaction.schema.json",
+  "$id": "https://github.com/robinAKL/kiwi-knowledge-bill-ocr/schemas/canonical-transaction.schema.json",
   "title": "CanonicalTransactionBatch",
   "description": "Output of extract + normalize. One row per statement line. LLM does not produce this.",
   "type": "object",

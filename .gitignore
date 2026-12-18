@@ -27,11 +27,8 @@ out/
 # strips applicant-specific data, so the safe result is committed and deployed
 # from the same Git revision; confirmed agent-recognisable brands can be pruned.
 
-# Material received from Vikas, not ours to publish in a public repo.
-from vikas/
 
 # Personal notes and analysis files with real human names / applicant PII must not be committed.
-VIKAS-ATTACHMENTS-ANALYSIS.md
 
 # Terraform
 **/.terraform/*

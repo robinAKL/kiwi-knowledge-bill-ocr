@@ -51,7 +51,7 @@ check("surrounding whitespace tolerated", E.validate_batch_id(f"  {good} ") == g
 
 for bad, why in [
     ("../etc/passwd", "path traversal"),
-    ("vikas-samples", "a container name is not a batch id"),
+    ("client-samples", "a container name is not a batch id"),
     ("merchant_memory", "another data file is not a batch id"),
     (f"{good}/../other", "traversal appended to a valid id"),
     (f"{good}.json", "file name rather than id"),

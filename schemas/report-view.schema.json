@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://vikas.local/schemas/report-view.schema.json",
+  "$id": "https://github.com/robinAKL/kiwi-knowledge-bill-ocr/schemas/report-view.schema.json",
   "title": "LenderReportView",
   "description": "Presentation contract shared by the lender XLSX and HTML renderers. All arithmetic is supplied by code; renderers do not recalculate totals or monthly equivalents.",
   "type": "object",

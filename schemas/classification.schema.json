@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://vikas.local/schemas/classification.schema.json",
+  "$id": "https://github.com/robinAKL/kiwi-knowledge-bill-ocr/schemas/classification.schema.json",
   "title": "LenderServicingClassificationBatch",
   "description": "Structured output for classifying extracted bank/credit-card transactions. The model assigns category, inclusion, and rationale only. Totals, frequency conversion, and statement-age math are computed in code.",
   "type": "object",

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The Source column is an audit trail, so it may only claim what happened.
 
-Vikas's skill renders this column as a clickable link when a merchant was
+The reference report design renders this column as a clickable link when a merchant was
 identified from a register, and as plain text otherwise, with the rule
 "never render a link you did not actually visit". We are offline, so the
 only honest answers are `pattern` (a maintained rule recognised the
